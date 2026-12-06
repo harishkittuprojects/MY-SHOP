@@ -149,27 +149,38 @@ export async function addShiprocketPickupLocation(loc: {
 }
 
 /**
- * Fetch the primary pickup location name configured in Admin or Shiprocket.
+ * Fetch the primary pickup location configured in Admin Panel first, then Shiprocket/env.
  */
 async function resolvePickupLocation(token: string): Promise<string> {
-  if (process.env.SHIPROCKET_PICKUP_LOCATION) {
-    return process.env.SHIPROCKET_PICKUP_LOCATION;
-  }
+  // 1. Always prioritize the Primary Pickup Location set in Admin Panel -> Pickup Locations
   try {
     const settings = await SiteSettingsDB.getAll();
-    if (settings?.default_pickup_location) {
-      return settings.default_pickup_location;
-    }
+    let adminPrimary: any = null;
     if (settings?.pickup_locations) {
       const parsed = JSON.parse(settings.pickup_locations);
       if (Array.isArray(parsed) && parsed.length > 0) {
-        const primary = parsed.find((p: any) => p.is_primary) || parsed[0];
-        if (primary?.pickup_location) return primary.pickup_location;
+        adminPrimary = parsed.find((p: any) => p.is_primary) || parsed[0];
       }
+    }
+
+    const chosenName = settings?.default_pickup_location || adminPrimary?.pickup_location;
+    if (chosenName) {
+      // Ensure this Admin pickup location exists in Shiprocket
+      if (adminPrimary && !adminPrimary.synced_to_shiprocket) {
+        await addShiprocketPickupLocation(adminPrimary).catch(() => {});
+      }
+      return chosenName;
     }
   } catch {
     // ignore settings lookup error
   }
+
+  // 2. Fallback to env variable if no pickup location is saved in Admin Panel
+  if (process.env.SHIPROCKET_PICKUP_LOCATION) {
+    return process.env.SHIPROCKET_PICKUP_LOCATION;
+  }
+
+  // 3. Fallback to Shiprocket's primary pickup address
   try {
     const res = await fetch(`${SHIPROCKET_BASE}/settings/company/pickup`, {
       headers: { Authorization: `Bearer ${token}` },
