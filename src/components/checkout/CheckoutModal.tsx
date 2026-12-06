@@ -71,8 +71,18 @@ export default function CheckoutModal({ isOpen, onClose }: CheckoutModalProps) {
         }
       }).catch(() => {});
 
-      // Automatically detect customer location when checkout opens
-      if (typeof window !== "undefined" && navigator.geolocation && !locationLink) {
+      // Prefill from cached detected location if available
+      try {
+        const cachedLoc = localStorage.getItem("myShopDetectedLocation");
+        if (cachedLoc) {
+          const parsed = JSON.parse(cachedLoc);
+          if (parsed?.fullAddress) setAddress(prev => prev.trim() ? prev : parsed.fullAddress);
+          if (parsed?.mapLink) setLocationLink(prev => prev || parsed.mapLink);
+        }
+      } catch {}
+
+      // Automatically detect exact GPS location when checkout opens
+      if (typeof window !== "undefined" && navigator.geolocation) {
         detectCurrentLocation(true);
       }
 
@@ -120,6 +130,18 @@ export default function CheckoutModal({ isOpen, onClose }: CheckoutModalProps) {
             const geo = await res.json();
             if (geo?.display_name) {
               setAddress((prev) => (prev.trim() ? prev : geo.display_name));
+              const a = geo?.address || {};
+              const area = a.suburb || a.neighbourhood || a.city || a.town || a.state_district || "";
+              const pin = a.postcode || "";
+              const label = [area, pin].filter(Boolean).join(", ") || "GPS Located";
+              try {
+                localStorage.setItem("myShopDetectedLocation", JSON.stringify({
+                  label,
+                  fullAddress: geo.display_name,
+                  mapLink: link
+                }));
+                window.dispatchEvent(new Event("myshop_location_updated"));
+              } catch {}
             }
           }
         } catch {
@@ -128,8 +150,21 @@ export default function CheckoutModal({ isOpen, onClose }: CheckoutModalProps) {
           setIsLocating(false);
         }
       },
-      (err) => {
+      async (err) => {
         console.warn("Geolocation warning:", err);
+        // Fallback to IP-based location if GPS is blocked or unavailable
+        try {
+          const res = await fetch("https://ipwho.is/", { cache: "no-store" });
+          if (res.ok) {
+            const data = await res.json();
+            if (data?.success && (data.city || data.region)) {
+              const fullAddress = [data.city, data.region, data.postal, data.country].filter(Boolean).join(", ");
+              const mapLink = data.latitude && data.longitude ? `https://www.google.com/maps?q=${data.latitude},${data.longitude}` : "";
+              setAddress((prev) => (prev.trim() ? prev : fullAddress));
+              if (mapLink) setLocationLink((prev) => prev || mapLink);
+            }
+          }
+        } catch {}
         setIsLocating(false);
       },
       { timeout: 8000, enableHighAccuracy: false }

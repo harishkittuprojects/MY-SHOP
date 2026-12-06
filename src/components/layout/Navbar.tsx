@@ -18,7 +18,8 @@ import {
   Package, 
   History,
   ChevronDown,
-  LogOut
+  LogOut,
+  MapPin
 } from "lucide-react";
 import StreamingTagline from "./StreamingTagline";
 import { addRecentSearch, getRecentSearches, removeRecentSearch, clearRecentHistory } from "@/lib/recentHistory";
@@ -36,6 +37,8 @@ export default function Navbar() {
   const [recentSearches, setRecentSearches] = useState<string[]>([]);
   const [showSuggestions, setShowSuggestions] = useState(false);
   const [wishlistBump, setWishlistBump] = useState(false);
+  const [detectedLocation, setDetectedLocation] = useState<{ label: string; fullAddress?: string; mapLink?: string } | null>(null);
+  const [isDetectingLoc, setIsDetectingLoc] = useState(false);
   const desktopSearchContainerRef = useRef<HTMLDivElement>(null);
   const mobileSearchContainerRef = useRef<HTMLDivElement>(null);
   const userDropdownRef = useRef<HTMLDivElement>(null);
@@ -67,6 +70,86 @@ export default function Navbar() {
     window.addEventListener("recent_history_updated", handleRecentUpdate);
     return () => window.removeEventListener("recent_history_updated", handleRecentUpdate);
   }, []);
+
+  // Automatic location detection for the storefront header
+  useEffect(() => {
+    const loadOrDetectLocation = async () => {
+      try {
+        const cached = localStorage.getItem("myShopDetectedLocation");
+        if (cached) {
+          const parsed = JSON.parse(cached);
+          if (parsed?.label) {
+            setDetectedLocation(parsed);
+            return;
+          }
+        }
+      } catch {}
+
+      try {
+        const res = await fetch("https://ipwho.is/", { cache: "no-store" });
+        if (res.ok) {
+          const data = await res.json();
+          if (data?.success && (data.city || data.region)) {
+            const label = [data.city, data.postal].filter(Boolean).join(", ");
+            const fullAddress = [data.city, data.region, data.postal, data.country].filter(Boolean).join(", ");
+            const mapLink = data.latitude && data.longitude ? `https://www.google.com/maps?q=${data.latitude},${data.longitude}` : "";
+            const locObj = { label, fullAddress, mapLink };
+            setDetectedLocation(locObj);
+            try {
+              localStorage.setItem("myShopDetectedLocation", JSON.stringify(locObj));
+            } catch {}
+          }
+        }
+      } catch {}
+    };
+
+    loadOrDetectLocation();
+
+    const handleLocUpdate = () => {
+      try {
+        const cached = localStorage.getItem("myShopDetectedLocation");
+        if (cached) setDetectedLocation(JSON.parse(cached));
+      } catch {}
+    };
+    window.addEventListener("myshop_location_updated", handleLocUpdate);
+    return () => window.removeEventListener("myshop_location_updated", handleLocUpdate);
+  }, []);
+
+  const handleDetectExactGps = () => {
+    if (typeof window === "undefined" || !navigator.geolocation) return;
+    setIsDetectingLoc(true);
+    navigator.geolocation.getCurrentPosition(
+      async (pos) => {
+        const { latitude, longitude } = pos.coords;
+        const mapLink = `https://www.google.com/maps?q=${latitude},${longitude}`;
+        let label = "GPS Located";
+        let fullAddress = "";
+        try {
+          const res = await fetch(
+            `https://nominatim.openstreetmap.org/reverse?format=json&lat=${latitude}&lon=${longitude}&zoom=18&addressdetails=1`,
+            { headers: { Accept: "application/json" } }
+          );
+          if (res.ok) {
+            const geo = await res.json();
+            const a = geo?.address || {};
+            const area = a.suburb || a.neighbourhood || a.city || a.town || a.state_district || "";
+            const pin = a.postcode || "";
+            if (area || pin) label = [area, pin].filter(Boolean).join(", ");
+            if (geo?.display_name) fullAddress = geo.display_name;
+          }
+        } catch {}
+        const locObj = { label, fullAddress, mapLink };
+        setDetectedLocation(locObj);
+        try {
+          localStorage.setItem("myShopDetectedLocation", JSON.stringify(locObj));
+          window.dispatchEvent(new Event("myshop_location_updated"));
+        } catch {}
+        setIsDetectingLoc(false);
+      },
+      () => setIsDetectingLoc(false),
+      { timeout: 8000, enableHighAccuracy: false }
+    );
+  };
 
   // Check active session via our API
   const checkSession = async (signal?: AbortSignal) => {
@@ -461,8 +544,8 @@ export default function Navbar() {
     <>
       <nav className="fixed top-0 left-0 right-0 z-50 bg-white border-b border-slate-200/80 shadow-xs">
         <div className="container flex items-center justify-between gap-2 sm:gap-4 relative py-1.5 md:py-2">
-          {/* Left Section: Logo */}
-          <div className="flex items-center flex-shrink-0 z-50">
+          {/* Left Section: Logo & Auto-Detected Location */}
+          <div className="flex items-center gap-2 sm:gap-3 flex-shrink-0 z-50">
             <Link 
               href="/" 
               className="flex items-center p-0 m-0 leading-none transition-transform active:scale-95"
@@ -478,6 +561,19 @@ export default function Navbar() {
                 loading="eager"
               />
             </Link>
+
+            <button
+              type="button"
+              onClick={handleDetectExactGps}
+              disabled={isDetectingLoc}
+              title={detectedLocation?.fullAddress || "Click to detect exact GPS location"}
+              className="hidden sm:flex items-center gap-1.5 px-2.5 py-1.5 rounded-full bg-emerald-50/90 hover:bg-emerald-100 border border-emerald-200/80 text-emerald-900 transition-colors cursor-pointer max-w-[175px]"
+            >
+              <MapPin className={`w-3.5 h-3.5 text-emerald-600 shrink-0 ${isDetectingLoc ? "animate-bounce" : ""}`} />
+              <span className="text-[11px] font-bold truncate">
+                {isDetectingLoc ? "Detecting..." : (detectedLocation?.label || "Detect Location")}
+              </span>
+            </button>
           </div>
 
           {/* Desktop Navigation Links (Refined, Modern Font Size) */}
