@@ -1586,11 +1586,11 @@ export const PaymentsDB = {
     let list: any[] = [...fallbackPayments];
     try {
       const { data, error } = await supabase.from('payments').select('*').order('payment_date', { ascending: false });
-      if (!error && Array.isArray(data) && data.length > 0) {
+      if (!error && Array.isArray(data)) {
         const map = new Map<string, any>();
-        data.forEach(item => map.set(item.id || item.order_id, item));
+        data.forEach(item => map.set(item.order_id || item.id, item));
         fallbackPayments.forEach(item => {
-          const key = item.id || item.order_id;
+          const key = item.order_id || item.id;
           if (!map.has(key)) map.set(key, item);
         });
         list = Array.from(map.values());
@@ -1598,12 +1598,35 @@ export const PaymentsDB = {
     } catch {
       // Fallback
     }
-    return list;
+
+    // Also include payment records derived from OrdersDB so Payments stays in sync with Orders
+    try {
+      const orders = await OrdersDB.getAll();
+      const existingOrderIds = new Set(list.map(p => p.order_id).filter(Boolean));
+      for (const o of orders) {
+        if (o?.id && !existingOrderIds.has(o.id)) {
+          list.push({
+            id: `ord_pay_${o.id}`,
+            order_id: o.id,
+            customer_name: o.customer_name || 'Customer',
+            amount: Number(o.total_amount) || 0,
+            payment_method: o.payment_method || 'cod',
+            payment_status: o.payment_status || 'pending',
+            transaction_id: `TXN-${o.id}`,
+            payment_date: o.created_at || new Date().toISOString(),
+            created_at: o.created_at || new Date().toISOString(),
+          });
+        }
+      }
+    } catch {
+      // ignore
+    }
+
+    return list.sort((a, b) => new Date(b.payment_date || b.created_at || 0).getTime() - new Date(a.payment_date || a.created_at || 0).getTime());
   },
 
   async create(payment: any) {
-    const record = {
-      id: payment.id || `pay_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    const dbRecord: any = {
       order_id: payment.order_id,
       customer_name: payment.customer_name || 'Customer',
       amount: Number(payment.amount) || 0,
@@ -1614,10 +1637,15 @@ export const PaymentsDB = {
       created_at: new Date().toISOString(),
     };
 
-    fallbackPayments.unshift(record);
+    const memoryRecord = {
+      id: payment.id || `pay_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      ...dbRecord,
+    };
+
+    fallbackPayments.unshift(memoryRecord);
 
     try {
-      const { data, error } = await supabase.from('payments').insert([record]).select().single();
+      const { data, error } = await supabase.from('payments').insert([dbRecord]).select().single();
       if (!error && data) {
         return data;
       }
@@ -1625,23 +1653,35 @@ export const PaymentsDB = {
       console.warn('Payment insert skipped/failed:', e);
     }
 
-    return record;
+    return memoryRecord;
   },
 
   async updateStatus(id: string, status: string, adminName: string = 'Admin') {
-    let result = { id, payment_status: status };
-    try {
-      const { data, error } = await supabase
-        .from('payments')
-        .update({ payment_status: status })
-        .eq('id', id)
-        .select()
-        .single();
-      if (!error && data) {
-        result = data;
+    let result: any = { id, payment_status: status };
+    if (id.startsWith('ord_pay_')) {
+      const orderId = id.replace('ord_pay_', '');
+      try {
+        await supabase.from('orders').update({ payment_status: status, updated_at: new Date().toISOString() }).eq('id', orderId);
+      } catch (e) {
+        console.warn('Order payment_status sync warning:', e);
       }
-    } catch (e) {
-      console.warn('Payment updateStatus warning:', e);
+    } else {
+      try {
+        const { data, error } = await supabase
+          .from('payments')
+          .update({ payment_status: status })
+          .eq('id', id)
+          .select()
+          .single();
+        if (!error && data) {
+          result = data;
+          if (data.order_id) {
+            await supabase.from('orders').update({ payment_status: status, updated_at: new Date().toISOString() }).eq('id', data.order_id);
+          }
+        }
+      } catch (e) {
+        console.warn('Payment updateStatus warning:', e);
+      }
     }
 
     const idx = fallbackPayments.findIndex(p => p.id === id || p.order_id === id);
