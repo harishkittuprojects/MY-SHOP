@@ -25,6 +25,7 @@ import {
   faStore,
   faWrench,
   faAward,
+  faMapMarkerAlt,
 } from "@fortawesome/free-solid-svg-icons";
 
 interface AdminUser {
@@ -41,6 +42,7 @@ const NAV_ITEMS = [
   { href: "/admin/categories", label: "Categories", icon: faTags, permission: "categories" },
   { href: "/admin/brands", label: "All Brands", icon: faAward, permission: "products" },
   { href: "/admin/orders", label: "Orders", icon: faShoppingBag, permission: "orders" },
+  { href: "/admin/pickup-locations", label: "Pickup Locations", icon: faMapMarkerAlt, permission: "orders" },
   { href: "/admin/services", label: "Display Services", icon: faWrench, permission: "orders" },
   { href: "/admin/inventory", label: "Inventory", icon: faWarehouse, permission: "inventory" },
   { href: "/admin/customers", label: "Customers", icon: faUsers, permission: "customers" },

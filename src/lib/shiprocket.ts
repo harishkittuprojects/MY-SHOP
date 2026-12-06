@@ -1,4 +1,4 @@
-import { ProductsDB } from "./db";
+import { ProductsDB, SiteSettingsDB } from "./db";
 
 const SHIPROCKET_BASE = "https://apiv2.shiprocket.in/v1/external";
 
@@ -78,11 +78,97 @@ export async function getShiprocketToken(): Promise<string> {
 }
 
 /**
- * Fetch the primary pickup location name configured in Shiprocket.
+ * Fetch all pickup locations from Shiprocket.
+ */
+export async function fetchShiprocketPickupLocations(): Promise<any[]> {
+  if (!isShiprocketConfigured()) return [];
+  try {
+    const token = await getShiprocketToken();
+    const res = await fetch(`${SHIPROCKET_BASE}/settings/company/pickup`, {
+      headers: { Authorization: `Bearer ${token}` },
+      cache: "no-store",
+    });
+    if (res.ok) {
+      const data = await res.json();
+      const list = data?.data?.shipping_address;
+      return Array.isArray(list) ? list : [];
+    }
+  } catch {
+    // ignore
+  }
+  return [];
+}
+
+/**
+ * Register a new pickup address in Shiprocket.
+ */
+export async function addShiprocketPickupLocation(loc: {
+  pickup_location: string;
+  name: string;
+  email: string;
+  phone: string;
+  address: string;
+  city: string;
+  state: string;
+  country?: string;
+  pin_code: string;
+}): Promise<{ synced: boolean; message?: string }> {
+  if (!isShiprocketConfigured()) {
+    return { synced: false, message: "Shiprocket credentials not configured in environment" };
+  }
+  try {
+    const token = await getShiprocketToken();
+    const res = await fetch(`${SHIPROCKET_BASE}/settings/company/addpickup`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        pickup_location: loc.pickup_location,
+        name: loc.name,
+        email: loc.email,
+        phone: String(loc.phone).replace(/\D/g, "").slice(-10),
+        address: loc.address,
+        address_2: "",
+        city: loc.city,
+        state: loc.state,
+        country: loc.country || "India",
+        pin_code: loc.pin_code,
+      }),
+      cache: "no-store",
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data?.success !== false) {
+      return { synced: true };
+    }
+    return { synced: false, message: data?.message || "Shiprocket pickup sync warning" };
+  } catch (err: any) {
+    return { synced: false, message: err?.message || "Shiprocket pickup sync error" };
+  }
+}
+
+/**
+ * Fetch the primary pickup location name configured in Admin or Shiprocket.
  */
 async function resolvePickupLocation(token: string): Promise<string> {
   if (process.env.SHIPROCKET_PICKUP_LOCATION) {
     return process.env.SHIPROCKET_PICKUP_LOCATION;
+  }
+  try {
+    const settings = await SiteSettingsDB.getAll();
+    if (settings?.default_pickup_location) {
+      return settings.default_pickup_location;
+    }
+    if (settings?.pickup_locations) {
+      const parsed = JSON.parse(settings.pickup_locations);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        const primary = parsed.find((p: any) => p.is_primary) || parsed[0];
+        if (primary?.pickup_location) return primary.pickup_location;
+      }
+    }
+  } catch {
+    // ignore settings lookup error
   }
   try {
     const res = await fetch(`${SHIPROCKET_BASE}/settings/company/pickup`, {
