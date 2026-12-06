@@ -12,7 +12,7 @@ import {
   faEnvelope,
   faKey,
 } from "@fortawesome/free-solid-svg-icons";
-import { sendOtpAction, verifyOtpAction, directGuestLoginAction, phoneLoginAction } from "@/lib/actions/auth";
+import { sendOtpAction, verifyOtpAction, directGuestLoginAction } from "@/lib/actions/auth";
 import { googleLoginAction } from "@/lib/actions/google-auth";
 
 declare global {
@@ -49,12 +49,12 @@ function LoginContent() {
   const redirect = searchParams.get("redirect") || "/";
   const router = useRouter();
 
-  const [mode, setMode] = useState<"phone" | "email">("phone");
   const [phone, setPhone] = useState("");
   const [email, setEmail] = useState("");
   const [otp, setOtp] = useState("");
+  const [previewOtp, setPreviewOtp] = useState("");
   const [step, setStep] = useState<"input" | "otp">("input");
-  const [isFocused, setIsFocused] = useState(false);
+  const [focusedField, setFocusedField] = useState<"phone" | "email" | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [isInstantLoading, setIsInstantLoading] = useState(false);
   const [error, setError] = useState("");
@@ -70,33 +70,38 @@ function LoginContent() {
     return () => clearTimeout(timer);
   }, [step, countdown]);
 
-  const isFormValid = mode === "phone" ? phone.length === 10 : /\S+@\S+\.\S+/.test(email);
+  const isFormValid = phone.length === 10 && /\S+@\S+\.\S+/.test(email.trim());
 
   const handleContinue = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!isFormValid) return;
+    if (phone.length !== 10) {
+      setError("Please enter a valid 10-digit mobile number.");
+      return;
+    }
+    if (!/\S+@\S+\.\S+/.test(email.trim())) {
+      setError("Please enter a valid email address to receive Email OTP.");
+      return;
+    }
 
     setIsLoading(true);
     setError("");
     setSuccess("");
+    setPreviewOtp("");
 
-    if (mode === "phone") {
-      // In phone mode, send/generate OTP
-      setSuccess(`Verification OTP sent to +91 ${phone}`);
+    const res = await sendOtpAction(email.trim(), phone);
+    if (!res.success || res.error) {
+      setError(res.error || "Failed to send Email OTP.");
+    } else {
+      if (res.previewOtp) {
+        setPreviewOtp(res.previewOtp);
+        setSuccess(`Email OTP generated for ${email.trim()}. Enter the code below to sign in.`);
+      } else {
+        setSuccess(`Verification OTP sent to your email (${email.trim()}).`);
+      }
       setStep("otp");
       setCountdown(30);
-      setIsLoading(false);
-    } else {
-      const res = await sendOtpAction(email);
-      if (res.error) {
-        setError(res.error);
-      } else {
-        setSuccess(`Verification code sent to ${email}`);
-        setStep("otp");
-        setCountdown(30);
-      }
-      setIsLoading(false);
     }
+    setIsLoading(false);
   };
 
   const handleVerifyOtp = async (e: React.FormEvent) => {
@@ -105,46 +110,27 @@ function LoginContent() {
     setError("");
 
     if (!otp || otp.length < 4) {
-      setError("Please enter the verification code.");
+      setError("Please enter the Email OTP verification code.");
       setIsLoading(false);
       return;
     }
 
-    if (mode === "phone") {
-      // Complete phone login
-      const res = await phoneLoginAction(phone);
-      if (res.success) {
-        const cName = phone === "9876543210" ? "Rahul Sharma" : `Customer ${phone.slice(-4)}`;
-        const cEmail = phone === "9876543210" ? "rahul.sharma@example.com" : `+91${phone}@myshop.local`;
-        const cPhone = `+91 ${phone}`;
-        recordCustomerLocally(cName, cEmail, cPhone);
-        await fetch("/api/admin/customers", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ name: cName, email: cEmail, phone: cPhone }),
-        }).catch(() => {});
-        router.push(redirect);
-        router.refresh();
-      } else {
-        setError(res.error || "Login failed");
-        setIsLoading(false);
-      }
+    const cleanEmail = email.trim().toLowerCase();
+    const res = await verifyOtpAction(cleanEmail, otp, phone);
+    if (!res.success || res.error) {
+      setError(res.error || "Invalid Email OTP.");
+      setIsLoading(false);
     } else {
-      const res = await verifyOtpAction(email, otp);
-      if (res.error) {
-        setError(res.error);
-        setIsLoading(false);
-      } else {
-        const cName = email === "rahul.sharma@example.com" ? "Rahul Sharma" : email.split("@")[0];
-        recordCustomerLocally(cName, email, "");
-        await fetch("/api/admin/customers", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ name: cName, email, phone: "" }),
-        }).catch(() => {});
-        router.push(redirect);
-        router.refresh();
-      }
+      const cName = res.name || (cleanEmail === "rahul.sharma@example.com" ? "Rahul Sharma" : cleanEmail.split("@")[0]);
+      const cPhone = res.phone || `+91 ${phone}`;
+      recordCustomerLocally(cName, cleanEmail, cPhone);
+      await fetch("/api/admin/customers", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: cName, email: cleanEmail, phone: cPhone }),
+      }).catch(() => {});
+      router.push(redirect);
+      router.refresh();
     }
   };
 
@@ -250,7 +236,7 @@ function LoginContent() {
               Log in for the best experience
             </h1>
             <p className="text-sm text-gray-500 font-normal mt-1 mb-5">
-              {mode === "phone" ? "Enter your phone number to continue" : "Enter your email to continue"}
+              Enter your mobile number &amp; email to receive an Email OTP
             </p>
 
             {/* Demo Customer Profile Card */}
@@ -295,86 +281,62 @@ function LoginContent() {
             )}
 
             <form onSubmit={handleContinue}>
-              {mode === "phone" ? (
-                /* Phone Number Input with Floating Notch Label */
-                <div className="relative mb-2">
-                  <div
-                    className={`relative border-2 ${
-                      isFocused || phone.length > 0 ? "border-[#2874f0]" : "border-gray-300"
-                    } rounded-md transition-colors flex items-center px-3.5 py-3.5 bg-white`}
-                  >
-                    {/* Floating notched label */}
-                    <label className="absolute -top-2.5 left-3 bg-white px-1.5 text-xs font-semibold text-[#2874f0] leading-none pointer-events-none select-none">
-                      Phone Number
-                    </label>
-
-                    {/* Country Code Prefix */}
-                    <div className="flex items-center gap-1.5 text-gray-900 font-bold text-base pr-3 mr-3 border-r border-gray-300 select-none flex-shrink-0">
-                      <span>+91</span>
-                      <svg className="w-3.5 h-3.5 text-gray-500" viewBox="0 0 20 20" fill="currentColor">
-                        <path fillRule="evenodd" d="M5.293 7.293a1 1 0 011.414 0L10 10.586l3.293-3.293a1 1 0 111.414 1.414l-4 4a1 1 0 01-1.414 0l-4-4a1 1 0 010-1.414z" clipRule="evenodd" />
-                      </svg>
-                    </div>
-
-                    {/* Phone Input */}
-                    <input
-                      type="tel"
-                      maxLength={10}
-                      value={phone}
-                      onChange={(e) => {
-                        const val = e.target.value.replace(/\D/g, "").slice(0, 10);
-                        setPhone(val);
-                        setError("");
-                      }}
-                      onFocus={() => setIsFocused(true)}
-                      onBlur={() => setIsFocused(false)}
-                      placeholder=""
-                      autoFocus
-                      className="w-full bg-transparent border-none outline-none text-base text-gray-900 font-medium tracking-wide placeholder:text-gray-300"
-                    />
-                  </div>
-                </div>
-              ) : (
-                /* Email Input with Floating Notch Label */
-                <div className="relative mb-2">
-                  <div
-                    className={`relative border-2 ${
-                      isFocused || email.length > 0 ? "border-[#2874f0]" : "border-gray-300"
-                    } rounded-md transition-colors flex items-center px-3.5 py-3.5 bg-white`}
-                  >
-                    <label className="absolute -top-2.5 left-3 bg-white px-1.5 text-xs font-semibold text-[#2874f0] leading-none pointer-events-none select-none">
-                      Email-ID
-                    </label>
-                    <input
-                      type="email"
-                      value={email}
-                      onChange={(e) => {
-                        setEmail(e.target.value);
-                        setError("");
-                      }}
-                      onFocus={() => setIsFocused(true)}
-                      onBlur={() => setIsFocused(false)}
-                      placeholder="name@example.com"
-                      autoFocus
-                      className="w-full bg-transparent border-none outline-none text-base text-gray-900 font-medium placeholder:text-gray-300"
-                    />
-                  </div>
-                </div>
-              )}
-
-              {/* Mode switch link */}
-              <div className="flex justify-end mt-2 mb-6">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMode(mode === "phone" ? "email" : "phone");
-                    setError("");
-                    setIsFocused(true);
-                  }}
-                  className="text-sm font-semibold text-[#2874f0] hover:underline"
+              {/* 1. Mobile Number Input */}
+              <div className="relative mb-4">
+                <div
+                  className={`relative border-2 ${
+                    focusedField === "phone" || phone.length > 0 ? "border-[#2874f0]" : "border-gray-300"
+                  } rounded-md transition-colors flex items-center px-3.5 py-3.5 bg-white`}
                 >
-                  {mode === "phone" ? "Use Email-ID" : "Use Phone Number"}
-                </button>
+                  <label className="absolute -top-2.5 left-3 bg-white px-1.5 text-xs font-semibold text-[#2874f0] leading-none pointer-events-none select-none">
+                    Mobile Number
+                  </label>
+
+                  <div className="flex items-center gap-1.5 text-gray-900 font-bold text-base pr-3 mr-3 border-r border-gray-300 select-none flex-shrink-0">
+                    <span>+91</span>
+                  </div>
+
+                  <input
+                    type="tel"
+                    maxLength={10}
+                    value={phone}
+                    onChange={(e) => {
+                      const val = e.target.value.replace(/\D/g, "").slice(0, 10);
+                      setPhone(val);
+                      setError("");
+                    }}
+                    onFocus={() => setFocusedField("phone")}
+                    onBlur={() => setFocusedField(null)}
+                    placeholder="10-digit mobile number"
+                    autoFocus
+                    className="w-full bg-transparent border-none outline-none text-base text-gray-900 font-medium tracking-wide placeholder:text-gray-300"
+                  />
+                </div>
+              </div>
+
+              {/* 2. Email Address Input (for Email OTP) */}
+              <div className="relative mb-5">
+                <div
+                  className={`relative border-2 ${
+                    focusedField === "email" || email.length > 0 ? "border-[#2874f0]" : "border-gray-300"
+                  } rounded-md transition-colors flex items-center px-3.5 py-3.5 bg-white`}
+                >
+                  <label className="absolute -top-2.5 left-3 bg-white px-1.5 text-xs font-semibold text-[#2874f0] leading-none pointer-events-none select-none">
+                    Email Address (OTP will be sent here)
+                  </label>
+                  <input
+                    type="email"
+                    value={email}
+                    onChange={(e) => {
+                      setEmail(e.target.value);
+                      setError("");
+                    }}
+                    onFocus={() => setFocusedField("email")}
+                    onBlur={() => setFocusedField(null)}
+                    placeholder="name@example.com"
+                    className="w-full bg-transparent border-none outline-none text-base text-gray-900 font-medium placeholder:text-gray-300"
+                  />
+                </div>
               </div>
 
               {/* Legal Terms & Privacy Disclaimer */}
@@ -399,7 +361,7 @@ function LoginContent() {
                     : "bg-[#bdbdbd] cursor-not-allowed"
                 }`}
               >
-                {isLoading ? "Processing..." : "Continue"}
+                {isLoading ? "Sending Email OTP..." : "Send Email OTP"}
               </button>
 
               {/* ⚡ 1-Click Auto Fill & Instant Login */}
@@ -416,36 +378,21 @@ function LoginContent() {
               {/* Quick Auto-Fill Selector */}
               <div className="mt-5 pt-4 border-t border-gray-100">
                 <div className="text-[11px] font-bold text-gray-400 uppercase tracking-wider mb-2.5 text-center">
-                  Quick Auto-Fill Options
+                  Quick Auto-Fill
                 </div>
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setMode("phone");
-                      setPhone("9876543210");
-                      setError("");
-                    }}
-                    className="py-2.5 px-2.5 rounded-xl bg-gray-50 hover:bg-gray-100 border border-gray-200 text-gray-700 text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
-                    title="Fill dummy mobile number 9876543210"
-                  >
-                    <FontAwesomeIcon icon={faMobileScreen} className="text-[#2874f0] text-xs" />
-                    <span>Auto-Fill Phone</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setMode("email");
-                      setEmail("rahul.sharma@example.com");
-                      setError("");
-                    }}
-                    className="py-2.5 px-2.5 rounded-xl bg-gray-50 hover:bg-gray-100 border border-gray-200 text-gray-700 text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
-                    title="Fill dummy email rahul.sharma@example.com"
-                  >
-                    <FontAwesomeIcon icon={faEnvelope} className="text-[#2874f0] text-xs" />
-                    <span>Auto-Fill Email</span>
-                  </button>
-                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPhone("9876543210");
+                    setEmail("rahul.sharma@example.com");
+                    setError("");
+                  }}
+                  className="w-full py-2.5 px-3 rounded-xl bg-gray-50 hover:bg-gray-100 border border-gray-200 text-gray-700 text-xs font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                  title="Fill demo mobile number & email"
+                >
+                  <FontAwesomeIcon icon={faEnvelope} className="text-[#2874f0] text-xs" />
+                  <span>Auto-Fill Mobile &amp; Email (Rahul Sharma)</span>
+                </button>
               </div>
             </form>
           </div>
@@ -453,15 +400,16 @@ function LoginContent() {
           /* Step 2: OTP Verification */
           <div>
             <h1 className="text-xl sm:text-2xl font-bold text-gray-900 tracking-tight leading-snug">
-              Verify with OTP
+              Verify with Email OTP
             </h1>
             <div className="flex items-center justify-between text-sm text-gray-500 mt-1 mb-4">
-              <span>Sent to {mode === "phone" ? `+91 ${phone}` : email}</span>
+              <span>Sent to <strong>{email}</strong></span>
               <button
                 type="button"
                 onClick={() => {
                   setStep("input");
                   setOtp("");
+                  setPreviewOtp("");
                   setError("");
                   setSuccess("");
                 }}
@@ -471,20 +419,25 @@ function LoginContent() {
               </button>
             </div>
 
-            {/* Demo OTP Helper Banner */}
-            <div className="bg-emerald-50/90 border border-emerald-200 rounded-xl p-3 mb-5 flex items-center justify-between text-xs">
-              <div className="text-emerald-900">
-                <span className="font-bold">💡 Demo OTP:</span> Use <span className="font-mono font-bold bg-white px-1.5 py-0.5 rounded border border-emerald-300">1234</span> <span className="text-[11px] text-emerald-700 hidden sm:inline">(Rahul Sharma)</span>
+            {/* Email OTP Helper Banner */}
+            {(email.trim().toLowerCase() === "rahul.sharma@example.com" || previewOtp) && (
+              <div className="bg-emerald-50/90 border border-emerald-200 rounded-xl p-3 mb-5 flex items-center justify-between text-xs">
+                <div className="text-emerald-900">
+                  <span className="font-bold">💡 {previewOtp ? "Email OTP:" : "Demo OTP:"}</span> Use{" "}
+                  <span className="font-mono font-bold bg-white px-1.5 py-0.5 rounded border border-emerald-300">
+                    {email.trim().toLowerCase() === "rahul.sharma@example.com" ? "1234" : previewOtp}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setOtp(email.trim().toLowerCase() === "rahul.sharma@example.com" ? "1234" : previewOtp)}
+                  className="font-bold text-emerald-800 hover:text-emerald-950 bg-white hover:bg-emerald-100 px-2.5 py-1 rounded-md border border-emerald-300 transition-colors cursor-pointer flex items-center gap-1 shadow-2xs"
+                >
+                  <FontAwesomeIcon icon={faBolt} className="text-emerald-600 text-[10px]" />
+                  <span>Auto-Fill {email.trim().toLowerCase() === "rahul.sharma@example.com" ? "1234" : previewOtp}</span>
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={() => setOtp("1234")}
-                className="font-bold text-emerald-800 hover:text-emerald-950 bg-white hover:bg-emerald-100 px-2.5 py-1 rounded-md border border-emerald-300 transition-colors cursor-pointer flex items-center gap-1 shadow-2xs"
-              >
-                <FontAwesomeIcon icon={faBolt} className="text-emerald-600 text-[10px]" />
-                <span>Auto-Fill 1234</span>
-              </button>
-            </div>
+            )}
 
             {error && (
               <div className="bg-red-50 text-red-600 p-3 rounded-lg mb-5 flex items-start gap-2 border border-red-100 text-xs font-semibold">
@@ -504,7 +457,7 @@ function LoginContent() {
               <div className="relative mb-6">
                 <div className="relative border-2 border-[#2874f0] rounded-md px-4 py-3 bg-white">
                   <label className="absolute -top-2.5 left-3 bg-white px-1.5 text-xs font-semibold text-[#2874f0] leading-none pointer-events-none select-none">
-                    Enter Verification OTP
+                    Enter Email OTP
                   </label>
                   <input
                     type="text"

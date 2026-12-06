@@ -111,16 +111,39 @@ export async function phoneLoginAction(phone: string, name?: string) {
   }
 }
 
-export async function sendOtpAction(email: string) {
+export async function sendOtpAction(email: string, phone?: string) {
   try {
-    // Generate 6-digit OTP
+    const cleanEmail = (email || "").trim().toLowerCase();
+    if (!cleanEmail || !/\S+@\S+\.\S+/.test(cleanEmail)) {
+      return { success: false, error: "Please enter a valid email address" };
+    }
+
+    const cleanPhoneDigits = (phone || "").replace(/\D/g, "").slice(-10);
+    const formattedPhone = cleanPhoneDigits.length === 10 ? `+91${cleanPhoneDigits}` : "";
+
+    // Generate 6-digit Email OTP
     const otp = Math.floor(100000 + Math.random() * 900000).toString();
     const expiresAt = new Date(Date.now() + OTP_EXPIRY_MINUTES * 60 * 1000);
 
-    // Save to MySQL
+    // Store signed OTP token in HttpOnly cookie so verification works across serverless instances
+    const otpToken = jwt.sign(
+      { email: cleanEmail, phone: formattedPhone, otp },
+      JWT_SECRET,
+      { expiresIn: `${OTP_EXPIRY_MINUTES}m` }
+    );
+    const cookieStore = await cookies();
+    cookieStore.set("otp_token", otpToken, {
+      httpOnly: true,
+      secure: process.env.NODE_ENV === "production",
+      sameSite: "lax",
+      maxAge: OTP_EXPIRY_MINUTES * 60,
+      path: "/",
+    });
+
+    // Save to MySQL if available
     try {
       await mysql.insert("otps", {
-        email,
+        email: cleanEmail,
         code: otp,
         expires_at: expiresAt.toISOString().slice(0, 19).replace('T', ' ')
       });
@@ -128,46 +151,101 @@ export async function sendOtpAction(email: string) {
       console.warn("DB insert for OTP skipped (local mode)", dbErr);
     }
 
-    // Send email
-    if (process.env.SMTP_USER && process.env.SMTP_PASSWORD) {
-      await transporter.sendMail({
-        from: process.env.SMTP_FROM || '"My Shop Auth" <auth@myshop.local>',
-        to: email,
-        subject: "Your Verification Code - My Shop Mobiles",
-        text: `Your verification code is: ${otp}. It will expire in ${OTP_EXPIRY_MINUTES} minutes.`,
-        html: `
-          <div style="font-family: sans-serif; padding: 20px; color: #333;">
-            <h2>Welcome to My Shop Mobiles</h2>
-            <p>Your verification code is:</p>
-            <div style="font-size: 32px; font-weight: bold; letter-spacing: 5px; color: #000; margin: 20px 0;">${otp}</div>
-            <p>This code will expire in ${OTP_EXPIRY_MINUTES} minutes.</p>
-            <p>If you didn't request this code, please ignore this email.</p>
-          </div>
-        `,
-      });
+    // Send Email OTP if real SMTP credentials are configured
+    const smtpUser = process.env.SMTP_USER || "";
+    const smtpPass = process.env.SMTP_PASSWORD || "";
+    const hasRealSmtp =
+      Boolean(smtpUser && smtpPass) &&
+      smtpUser !== "your_email@gmail.com" &&
+      smtpPass !== "your_app_password";
+
+    let emailSent = false;
+    if (hasRealSmtp) {
+      try {
+        await transporter.sendMail({
+          from: process.env.SMTP_FROM || `"My Shop Auth" <${smtpUser}>`,
+          to: cleanEmail,
+          subject: "Your Verification Code - My Shop Mobiles",
+          text: `Your verification code is: ${otp}. It will expire in ${OTP_EXPIRY_MINUTES} minutes.`,
+          html: `
+            <div style="font-family: sans-serif; padding: 20px; color: #333;">
+              <h2>Welcome to My Shop Mobiles</h2>
+              <p>Your verification code is:</p>
+              <div style="font-size: 32px; font-weight: bold; letter-spacing: 5px; color: #000; margin: 20px 0;">${otp}</div>
+              <p>This code will expire in ${OTP_EXPIRY_MINUTES} minutes.</p>
+              <p>If you didn't request this code, please ignore this email.</p>
+            </div>
+          `,
+        });
+        emailSent = true;
+      } catch (mailErr) {
+        console.warn("SMTP send failed, falling back to preview OTP:", mailErr);
+      }
     }
 
-    return { success: true };
+    return {
+      success: true,
+      emailSent,
+      previewOtp: emailSent ? undefined : otp,
+    };
   } catch (error: any) {
     console.error("OTP send error:", error);
-    return { success: false, error: error.message || "Failed to send OTP" };
+    return { success: false, error: error.message || "Failed to send Email OTP" };
   }
 }
 
-export async function verifyOtpAction(email: string, code: string) {
+export async function verifyOtpAction(email: string, code: string, phone?: string) {
   try {
-    const isDemo = email === "rahul.sharma@example.com" || email === "customer@example.com";
-    const name = isDemo ? "Rahul Sharma" : (email.split("@")[0] || "Customer");
+    const cleanEmail = (email || "").trim().toLowerCase();
+    const cleanCode = (code || "").trim();
+    if (!cleanEmail || !cleanCode) {
+      return { success: false, error: "Email and verification code are required" };
+    }
 
-    // Code is valid! Create JWT
+    const cookieStore = await cookies();
+    const otpCookie = cookieStore.get("otp_token")?.value;
+
+    const isDemo = cleanEmail === "rahul.sharma@example.com" || cleanEmail === "customer@example.com";
+    let isValid = isDemo && cleanCode === "1234";
+    let tokenPhone = "";
+
+    if (!isValid && otpCookie) {
+      try {
+        const decodedOtp = jwt.verify(otpCookie, JWT_SECRET) as {
+          email: string;
+          phone?: string;
+          otp: string;
+        };
+        if (decodedOtp.email === cleanEmail && decodedOtp.otp === cleanCode) {
+          isValid = true;
+          tokenPhone = decodedOtp.phone || "";
+        }
+      } catch {
+        // Expired or invalid otp_token
+      }
+    }
+
+    if (!isValid) {
+      return { success: false, error: "Invalid or expired Email OTP. Please check and try again." };
+    }
+
+    // Clear used OTP cookie
+    cookieStore.delete("otp_token");
+
+    const cleanPhoneDigits = (phone || tokenPhone || "").replace(/\D/g, "").slice(-10);
+    const formattedPhone = cleanPhoneDigits.length === 10
+      ? `+91${cleanPhoneDigits}`
+      : (isDemo ? "+919876543210" : tokenPhone);
+
+    const name = isDemo ? "Rahul Sharma" : (cleanEmail.split("@")[0] || "Customer");
+
+    // Create authenticated session JWT with both email and mobile number
     const token = jwt.sign(
-      { email, sub: email, name },
+      { email: cleanEmail, phone: formattedPhone, sub: cleanEmail, name },
       JWT_SECRET,
       { expiresIn: "7d" }
     );
 
-    // Set cookie
-    const cookieStore = await cookies();
     cookieStore.set("auth_token", token, {
       httpOnly: true,
       secure: process.env.NODE_ENV === "production",
@@ -177,12 +255,12 @@ export async function verifyOtpAction(email: string, code: string) {
     });
 
     try {
-      await CustomersDB.upsertUser({ name, email });
+      await CustomersDB.upsertUser({ name, email: cleanEmail, phone: formattedPhone });
     } catch {
       // fallback
     }
 
-    return { success: true };
+    return { success: true, email: cleanEmail, phone: formattedPhone, name };
   } catch (error: any) {
     console.error("OTP verify error:", error);
     return { success: false, error: error.message || "Verification failed" };
