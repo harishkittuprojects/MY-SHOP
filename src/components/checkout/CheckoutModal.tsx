@@ -40,8 +40,17 @@ export default function CheckoutModal({ isOpen, onClose }: CheckoutModalProps) {
   const [customerEmail, setCustomerEmail] = useState("");
   const [customerPhone, setCustomerPhone] = useState("");
   const [address, setAddress] = useState("");
+  const [deliveryPincode, setDeliveryPincode] = useState("");
   const [locationLink, setLocationLink] = useState("");
   const [isLocating, setIsLocating] = useState(false);
+  const [isCheckingRate, setIsCheckingRate] = useState(false);
+  const [shiprocketRateInfo, setShiprocketRateInfo] = useState<{
+    courier_name?: string;
+    etd?: string;
+    rate?: number;
+    weight?: number;
+    serviceable?: boolean;
+  } | null>(null);
 
   // Force Online Payment only
   const [paymentMethod, setPaymentMethod] = useState("Online Payment");
@@ -76,7 +85,11 @@ export default function CheckoutModal({ isOpen, onClose }: CheckoutModalProps) {
         const cachedLoc = localStorage.getItem("myShopDetectedLocation");
         if (cachedLoc) {
           const parsed = JSON.parse(cachedLoc);
-          if (parsed?.fullAddress) setAddress(prev => prev.trim() ? prev : parsed.fullAddress);
+          if (parsed?.fullAddress) {
+            setAddress(prev => prev.trim() ? prev : parsed.fullAddress);
+            const pinMatch = String(parsed.fullAddress).match(/\b(\d{6})\b/);
+            if (pinMatch) setDeliveryPincode(prev => prev || pinMatch[1]);
+          }
           if (parsed?.mapLink) setLocationLink(prev => prev || parsed.mapLink);
         }
       } catch {}
@@ -94,6 +107,50 @@ export default function CheckoutModal({ isOpen, onClose }: CheckoutModalProps) {
       };
     }
   }, [isOpen]);
+
+  // Fetch live Shiprocket shipping rate whenever 6-digit pincode or payment method changes
+  useEffect(() => {
+    if (!isOpen || deliveryPincode.length !== 6 || cart.length === 0) return;
+
+    let cancelled = false;
+    const fetchRate = async () => {
+      setIsCheckingRate(true);
+      try {
+        const res = await fetch("/api/shiprocket/rate", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            deliveryPincode,
+            items: cart,
+            paymentMethod,
+          }),
+        });
+        const data = await res.json();
+        if (cancelled) return;
+        if (data?.success && typeof data.rate === "number") {
+          setDeliveryCharge(data.rate);
+          setShiprocketRateInfo({
+            serviceable: true,
+            rate: data.rate,
+            courier_name: data.courier_name,
+            etd: data.etd,
+            weight: data.weight,
+          });
+        } else {
+          setShiprocketRateInfo(null);
+        }
+      } catch {
+        if (!cancelled) setShiprocketRateInfo(null);
+      } finally {
+        if (!cancelled) setIsCheckingRate(false);
+      }
+    };
+
+    fetchRate();
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, deliveryPincode, paymentMethod, cart]);
 
   // Automatic WhatsApp Redirection
   useEffect(() => {
@@ -132,7 +189,8 @@ export default function CheckoutModal({ isOpen, onClose }: CheckoutModalProps) {
               setAddress((prev) => (prev.trim() ? prev : geo.display_name));
               const a = geo?.address || {};
               const area = a.suburb || a.neighbourhood || a.city || a.town || a.state_district || "";
-              const pin = a.postcode || "";
+              const pin = String(a.postcode || "").replace(/\D/g, "").slice(0, 6);
+              if (pin.length === 6) setDeliveryPincode((prev) => prev || pin);
               const label = [area, pin].filter(Boolean).join(", ") || "GPS Located";
               try {
                 localStorage.setItem("myShopDetectedLocation", JSON.stringify({
@@ -161,6 +219,8 @@ export default function CheckoutModal({ isOpen, onClose }: CheckoutModalProps) {
               const fullAddress = [data.city, data.region, data.postal, data.country].filter(Boolean).join(", ");
               const mapLink = data.latitude && data.longitude ? `https://www.google.com/maps?q=${data.latitude},${data.longitude}` : "";
               setAddress((prev) => (prev.trim() ? prev : fullAddress));
+              const pin = String(data.postal || "").replace(/\D/g, "").slice(0, 6);
+              if (pin.length === 6) setDeliveryPincode((prev) => prev || pin);
               if (mapLink) setLocationLink((prev) => prev || mapLink);
             }
           }
@@ -353,10 +413,15 @@ export default function CheckoutModal({ isOpen, onClose }: CheckoutModalProps) {
 
     const emailToUse = customerEmail.trim() || `${customerPhone.replace(/[^0-9]/g, '') || 'customer'}@myshop.com`;
 
+    const fullShippingAddress =
+      deliveryPincode && !address.includes(deliveryPincode)
+        ? `${address.trim()}, Pincode: ${deliveryPincode}`
+        : address.trim();
+
     const orderData = {
       total_amount: cartTotal + deliveryCharge,
       delivery_charge: deliveryCharge,
-      shipping_address: address.trim(),
+      shipping_address: fullShippingAddress,
       payment_method: paymentMethod,
       customer_name: customerName.trim(),
       customer_phone: customerPhone.trim(),
@@ -562,8 +627,42 @@ export default function CheckoutModal({ isOpen, onClose }: CheckoutModalProps) {
               placeholder="Enter your full address..."
               className="w-full bg-accent/30 rounded-xl py-2.5 px-4 font-bold outline-none border-2 border-transparent focus:border-primary/20 transition-all resize-none text-sm"
               value={address}
-              onChange={e => setAddress(e.target.value)}
+              onChange={e => {
+                const val = e.target.value;
+                setAddress(val);
+                const pinMatch = val.match(/\b(\d{6})\b/);
+                if (pinMatch) setDeliveryPincode(pinMatch[1]);
+              }}
             />
+          </div>
+
+          <div>
+            <label className="text-[9px] font-black text-gray-400 uppercase tracking-widest ml-1 mb-2 block">
+              Delivery Pincode (For Live Shiprocket Shipping Rate)
+            </label>
+            <div className="flex items-center gap-2">
+              <input
+                type="text"
+                maxLength={6}
+                placeholder="6-digit pincode (e.g. 500001)"
+                className="w-full bg-accent/30 rounded-xl py-3 px-4 font-bold font-mono outline-none border-2 border-transparent focus:border-primary/20 transition-all text-sm"
+                value={deliveryPincode}
+                onChange={e => setDeliveryPincode(e.target.value.replace(/\D/g, "").slice(0, 6))}
+              />
+            </div>
+            {isCheckingRate && (
+              <p className="text-[11px] font-bold text-indigo-600 mt-1.5 ml-1">
+                Calculating live Shiprocket courier rate...
+              </p>
+            )}
+            {!isCheckingRate && shiprocketRateInfo?.serviceable && (
+              <div className="mt-2 p-2.5 rounded-xl bg-indigo-50/80 border border-indigo-200 text-[11px] font-bold text-indigo-900 flex items-center justify-between">
+                <span>
+                  🚚 {shiprocketRateInfo.courier_name} • Est. {shiprocketRateInfo.etd} ({shiprocketRateInfo.weight} kg)
+                </span>
+                <span className="text-indigo-700 font-black">₹{shiprocketRateInfo.rate}</span>
+              </div>
+            )}
           </div>
 
           <div>

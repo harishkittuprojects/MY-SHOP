@@ -346,3 +346,134 @@ export async function trackShiprocketShipment(shipmentId: string | number) {
   }
   return data;
 }
+
+/**
+ * Get the Primary Pickup Location's 6-digit pincode from Admin Panel or Shiprocket.
+ */
+export async function getPrimaryPickupPincode(): Promise<string> {
+  try {
+    const settings = await SiteSettingsDB.getAll();
+    if (settings?.pickup_locations) {
+      const parsed = JSON.parse(settings.pickup_locations);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        const primary = parsed.find((p: any) => p.is_primary) || parsed[0];
+        if (primary?.pin_code && /^\d{6}$/.test(String(primary.pin_code))) {
+          return String(primary.pin_code);
+        }
+      }
+    }
+  } catch {
+    // ignore
+  }
+
+  try {
+    const srLocations = await fetchShiprocketPickupLocations();
+    if (srLocations.length > 0) {
+      const primary = srLocations.find((l: any) => l.is_primary_location) || srLocations[0];
+      if (primary?.pin_code && /^\d{6}$/.test(String(primary.pin_code))) {
+        return String(primary.pin_code);
+      }
+    }
+  } catch {
+    // ignore
+  }
+
+  return "500001";
+}
+
+/**
+ * Compute chargeable weight (max of dead weight & volumetric weight) from cart items.
+ */
+export async function computeCartChargeableWeight(items: any[]): Promise<{
+  deadWeight: number;
+  volumetricWeight: number;
+  chargeableWeight: number;
+}> {
+  let deadWeight = 0;
+  let maxLength = 0;
+  let maxBreadth = 0;
+  let totalHeight = 0;
+
+  for (const item of items || []) {
+    const qty = Number(item.quantity || item.units) || 1;
+    let pWeight = 0.5;
+    let pLength = 18;
+    let pBreadth = 12;
+    let pHeight = 6;
+
+    try {
+      const prod = await ProductsDB.getById(String(item.product_id || item.id || item.sku || ""));
+      if (prod) {
+        if (Number(prod.weight) > 0) pWeight = Number(prod.weight);
+        if (Number(prod.length) > 0) pLength = Number(prod.length);
+        if (Number(prod.breadth) > 0) pBreadth = Number(prod.breadth);
+        if (Number(prod.height) > 0) pHeight = Number(prod.height);
+      }
+    } catch {
+      // use defaults
+    }
+
+    deadWeight += pWeight * qty;
+    maxLength = Math.max(maxLength, pLength);
+    maxBreadth = Math.max(maxBreadth, pBreadth);
+    totalHeight += pHeight * qty;
+  }
+
+  const volumetricWeight = (maxLength * maxBreadth * totalHeight) / 5000;
+  const chargeableWeight = Math.max(0.5, Number(Math.max(deadWeight, volumetricWeight).toFixed(2)));
+  return {
+    deadWeight: Number(deadWeight.toFixed(2)),
+    volumetricWeight: Number(volumetricWeight.toFixed(2)),
+    chargeableWeight,
+  };
+}
+
+/**
+ * Fetch live Shiprocket courier rate by delivery pincode & weight.
+ */
+export async function checkShiprocketRate(params: {
+  deliveryPincode: string;
+  weight: number;
+  cod: boolean;
+}) {
+  const token = await getShiprocketToken();
+  const pickupPincode = await getPrimaryPickupPincode();
+  const weightVal = Math.max(0.5, Number(params.weight) || 0.5);
+
+  const url = `${SHIPROCKET_BASE}/courier/serviceability/?pickup_postcode=${encodeURIComponent(
+    pickupPincode
+  )}&delivery_postcode=${encodeURIComponent(params.deliveryPincode)}&weight=${weightVal}&cod=${
+    params.cod ? 1 : 0
+  }`;
+
+  const res = await fetch(url, {
+    headers: { Authorization: `Bearer ${token}` },
+    cache: "no-store",
+  });
+
+  const json = await res.json().catch(() => ({}));
+  const couriers = json?.data?.available_courier_companies;
+
+  if (!res.ok || !Array.isArray(couriers) || couriers.length === 0) {
+    return {
+      serviceable: false,
+      pickupPincode,
+      deliveryPincode: params.deliveryPincode,
+      message: json?.message || "No Shiprocket couriers available for this pincode",
+    };
+  }
+
+  // Pick recommended or lowest rate courier
+  const sorted = [...couriers].sort((a: any, b: any) => Number(a.rate || 9999) - Number(b.rate || 9999));
+  const best = sorted[0];
+
+  return {
+    serviceable: true,
+    pickupPincode,
+    deliveryPincode: params.deliveryPincode,
+    weight: weightVal,
+    rate: Math.ceil(Number(best.rate) || 0),
+    courier_name: best.courier_name || "Shiprocket Standard",
+    etd: best.etd || (best.estimated_delivery_days ? `${best.estimated_delivery_days} days` : "3-5 days"),
+  };
+}
