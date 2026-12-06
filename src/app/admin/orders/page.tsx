@@ -27,8 +27,20 @@ import {
   faMoneyBillWave,
   faBox,
   faShareNodes,
+  faTruck,
 } from "@fortawesome/free-solid-svg-icons";
 import { products as defaultProducts } from "@/lib/data";
+
+function parseOrderShiprocket(notes?: string | null) {
+  if (!notes) return null;
+  const match = notes.match(/\[SHIPROCKET:(.*?)\]/);
+  if (!match || !match[1]) return null;
+  try {
+    return JSON.parse(match[1]);
+  } catch {
+    return null;
+  }
+}
 
 interface OrderItem {
   id?: string;
@@ -130,6 +142,44 @@ export default function AdminOrdersPage() {
   const [isDetailModalOpen, setIsDetailModalOpen] = useState(false);
   const [statusUpdating, setStatusUpdating] = useState(false);
   const [modalSelectedStatus, setModalSelectedStatus] = useState("confirmed");
+  const [shiprocketPushing, setShiprocketPushing] = useState(false);
+  const [shiprocketMsg, setShiprocketMsg] = useState<{ type: "ok" | "err"; text: string } | null>(null);
+
+  const handlePushToShiprocket = async (orderId: string) => {
+    setShiprocketPushing(true);
+    setShiprocketMsg(null);
+    try {
+      const res = await fetch("/api/admin/shiprocket", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ orderId }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || "Failed to push to Shiprocket");
+      }
+      const updatedNotes = data.notes || (selectedOrder?.notes || "") + ` [SHIPROCKET:${JSON.stringify(data.shiprocket)}]`;
+      const nextStatus = data.order_status || selectedOrder?.order_status || "confirmed";
+
+      setOrders((prev) =>
+        prev.map((o) =>
+          o.id === orderId ? { ...o, notes: updatedNotes, order_status: nextStatus } : o
+        )
+      );
+      setSelectedOrder((prev) =>
+        prev && prev.id === orderId ? { ...prev, notes: updatedNotes, order_status: nextStatus } : prev
+      );
+      setModalSelectedStatus(nextStatus.toLowerCase());
+      setShiprocketMsg({
+        type: "ok",
+        text: `Pushed to Shiprocket! Order #${data.shiprocket?.sr_order_id} • Shipment #${data.shiprocket?.shipment_id}`,
+      });
+    } catch (err: any) {
+      setShiprocketMsg({ type: "err", text: err.message || "Shiprocket error" });
+    } finally {
+      setShiprocketPushing(false);
+    }
+  };
 
   const fetchOrders = async () => {
     setLoading(true);
@@ -776,6 +826,66 @@ export default function AdminOrdersPage() {
                       </div>
                     </div>
                   </div>
+
+                  {/* Shiprocket Courier Dispatch Card */}
+                  {(() => {
+                    const sr = parseOrderShiprocket(selectedOrder.notes);
+                    return (
+                      <div className="p-4 rounded-2xl bg-indigo-50/50 border border-indigo-200/80 space-y-2.5">
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                          <div>
+                            <div className="flex items-center gap-2 text-xs font-black text-indigo-950">
+                              <FontAwesomeIcon icon={faTruck} className="text-indigo-600 text-xs" />
+                              <span>Shiprocket Courier</span>
+                            </div>
+                            {sr ? (
+                              <p className="text-[11px] text-indigo-800 font-semibold mt-0.5">
+                                SR Order: <span className="font-mono font-bold">#{sr.sr_order_id}</span> • Shipment:{" "}
+                                <span className="font-mono font-bold">#{sr.shipment_id}</span>
+                                {sr.awb_code ? ` • AWB: ${sr.awb_code}` : ""}
+                              </p>
+                            ) : (
+                              <p className="text-[11px] text-slate-500 mt-0.5">
+                                Create shipment &amp; generate AWB in Shiprocket
+                              </p>
+                            )}
+                          </div>
+
+                          {sr ? (
+                            <a
+                              href={sr.tracking_url || `https://shiprocket.co/tracking/${sr.awb_code || sr.shipment_id}`}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-sm transition-all"
+                            >
+                              <FontAwesomeIcon icon={faTruck} className="text-xs" />
+                              <span>Track Shipment</span>
+                            </a>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={shiprocketPushing}
+                              onClick={() => handlePushToShiprocket(selectedOrder.id)}
+                              className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-sm transition-all cursor-pointer active:scale-95 disabled:opacity-50"
+                            >
+                              <FontAwesomeIcon icon={faTruck} className="text-xs" />
+                              <span>{shiprocketPushing ? "Pushing..." : "Ship via Shiprocket"}</span>
+                            </button>
+                          )}
+                        </div>
+
+                        {shiprocketMsg && (
+                          <p
+                            className={`text-[11px] font-bold ${
+                              shiprocketMsg.type === "ok" ? "text-emerald-700" : "text-rose-600"
+                            }`}
+                          >
+                            {shiprocketMsg.text}
+                          </p>
+                        )}
+                      </div>
+                    );
+                  })()}
                 </div>
               </div>
             </div>

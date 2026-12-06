@@ -474,6 +474,37 @@ export default function AccountPage() {
                             </div>
                           </div>
                         )}
+
+                        {/* Shiprocket Live Courier Tracking (if dispatched) */}
+                        {(() => {
+                          const notes = (order as any).notes || "";
+                          const m = typeof notes === "string" ? notes.match(/\[SHIPROCKET:(.*?)\]/) : null;
+                          if (!m || !m[1]) return null;
+                          let sr: any = null;
+                          try { sr = JSON.parse(m[1]); } catch { return null; }
+                          if (!sr?.shipment_id) return null;
+                          return (
+                            <div className="mt-3 p-3 rounded-2xl bg-indigo-50/70 border border-indigo-200/80 flex flex-wrap items-center justify-between gap-2 text-xs">
+                              <div>
+                                <p className="font-bold text-indigo-950 flex items-center gap-1.5">
+                                  <FontAwesomeIcon icon={faTruck} className="text-indigo-600" />
+                                  <span>Shipped via Shiprocket {sr.courier_name ? `(${sr.courier_name})` : ""}</span>
+                                </p>
+                                <p className="text-[11px] text-indigo-700 font-medium mt-0.5">
+                                  Shipment #{sr.shipment_id} {sr.awb_code ? `• AWB: ${sr.awb_code}` : ""}
+                                </p>
+                              </div>
+                              <a
+                                href={sr.tracking_url || `https://shiprocket.co/tracking/${sr.awb_code || sr.shipment_id}`}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-[11px] transition-colors"
+                              >
+                                Track Courier →
+                              </a>
+                            </div>
+                          );
+                        })()}
                       </div>
                     );
                   })

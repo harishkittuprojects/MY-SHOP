@@ -1,0 +1,218 @@
+const SHIPROCKET_BASE = "https://apiv2.shiprocket.in/v1/external";
+
+const globalSr = globalThis as any;
+
+export interface ShiprocketMeta {
+  sr_order_id?: number | string;
+  shipment_id?: number | string;
+  awb_code?: string;
+  courier_name?: string;
+  status?: string;
+  tracking_url?: string;
+  pushed_at?: string;
+}
+
+/**
+ * Parse Shiprocket metadata stored inside an order's `notes` column.
+ */
+export function parseShiprocketMeta(notes?: string | null): ShiprocketMeta | null {
+  if (!notes) return null;
+  const match = notes.match(/\[SHIPROCKET:(.*?)\]/);
+  if (!match || !match[1]) return null;
+  try {
+    return JSON.parse(match[1]);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Embed Shiprocket metadata into an order's `notes` column without overwriting user notes.
+ */
+export function attachShiprocketMeta(existingNotes: string | null | undefined, meta: ShiprocketMeta): string {
+  const cleaned = (existingNotes || "").replace(/\[SHIPROCKET:.*?\]/g, "").trim();
+  const tag = `[SHIPROCKET:${JSON.stringify(meta)}]`;
+  return cleaned ? `${cleaned}\n${tag}` : tag;
+}
+
+export function isShiprocketConfigured(): boolean {
+  return Boolean(process.env.SHIPROCKET_EMAIL && process.env.SHIPROCKET_PASSWORD);
+}
+
+/**
+ * Authenticate with Shiprocket and cache token for 9 days (tokens are valid for 10 days).
+ */
+export async function getShiprocketToken(): Promise<string> {
+  const email = process.env.SHIPROCKET_EMAIL;
+  const password = process.env.SHIPROCKET_PASSWORD;
+
+  if (!email || !password) {
+    throw new Error("Shiprocket credentials (SHIPROCKET_EMAIL / SHIPROCKET_PASSWORD) are not configured in environment variables.");
+  }
+
+  const cached = globalSr.__shiprocketTokenCache;
+  if (cached && cached.token && cached.expiresAt > Date.now()) {
+    return cached.token;
+  }
+
+  const res = await fetch(`${SHIPROCKET_BASE}/auth/login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ email, password }),
+    cache: "no-store",
+  });
+
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data?.token) {
+    throw new Error(data?.message || "Shiprocket authentication failed. Check SHIPROCKET_EMAIL & SHIPROCKET_PASSWORD.");
+  }
+
+  globalSr.__shiprocketTokenCache = {
+    token: data.token,
+    expiresAt: Date.now() + 9 * 24 * 60 * 60 * 1000,
+  };
+
+  return data.token;
+}
+
+/**
+ * Fetch the primary pickup location name configured in Shiprocket.
+ */
+async function resolvePickupLocation(token: string): Promise<string> {
+  if (process.env.SHIPROCKET_PICKUP_LOCATION) {
+    return process.env.SHIPROCKET_PICKUP_LOCATION;
+  }
+  try {
+    const res = await fetch(`${SHIPROCKET_BASE}/settings/company/pickup`, {
+      headers: { Authorization: `Bearer ${token}` },
+      cache: "no-store",
+    });
+    if (res.ok) {
+      const data = await res.json();
+      const locations = data?.data?.shipping_address;
+      if (Array.isArray(locations) && locations.length > 0) {
+        const primary = locations.find((l: any) => l.is_primary_location) || locations[0];
+        if (primary?.pickup_location) return primary.pickup_location;
+      }
+    }
+  } catch {
+    // Fallback to Primary
+  }
+  return "Primary";
+}
+
+/**
+ * Create an adhoc order in Shiprocket from a store order record.
+ */
+export async function createShiprocketOrder(order: any): Promise<ShiprocketMeta> {
+  const token = await getShiprocketToken();
+  const pickupLocation = await resolvePickupLocation(token);
+
+  const rawAddress = String(order.shipping_address || "Store Pickup").replace(/\(Map:.*?\)/g, "").trim();
+  const pinMatch = rawAddress.match(/\b(\d{6})\b/);
+  const pincode = pinMatch ? pinMatch[1] : "500001";
+
+  const nameParts = String(order.customer_name || "Customer").trim().split(/\s+/);
+  const firstName = nameParts[0] || "Customer";
+  const lastName = nameParts.slice(1).join(" ") || ".";
+
+  const phoneDigits = String(order.customer_phone || "9876543210").replace(/\D/g, "").slice(-10) || "9876543210";
+  const email = (order.customer_email && /\S+@\S+\.\S+/.test(order.customer_email))
+    ? order.customer_email
+    : "customer@myshop.local";
+
+  const isCod = String(order.payment_method || "").toLowerCase().includes("cod") ||
+    String(order.payment_method || "").toLowerCase().includes("cash");
+
+  const items = Array.isArray(order.items) && order.items.length > 0
+    ? order.items.map((item: any, idx: number) => ({
+        name: String(item.name || `Product ${idx + 1}`).slice(0, 120),
+        sku: String(item.sku || item.product_id || item.id || `SKU-${idx + 1}`).slice(0, 50),
+        units: Number(item.quantity) || 1,
+        selling_price: Math.max(1, Math.round(Number(item.price) || 0)),
+        discount: 0,
+        tax: 0,
+        hsn: 8517,
+      }))
+    : [
+        {
+          name: `Order #${order.id}`,
+          sku: `ORD-${order.id}`,
+          units: 1,
+          selling_price: Math.max(1, Math.round(Number(order.total_amount) || 1)),
+          discount: 0,
+          tax: 0,
+          hsn: 8517,
+        },
+      ];
+
+  const createdDate = order.created_at ? new Date(order.created_at) : new Date();
+  const formattedDate = `${createdDate.getFullYear()}-${String(createdDate.getMonth() + 1).padStart(2, "0")}-${String(createdDate.getDate()).padStart(2, "0")} ${String(createdDate.getHours()).padStart(2, "0")}:${String(createdDate.getMinutes()).padStart(2, "0")}`;
+
+  const payload = {
+    order_id: String(order.id),
+    order_date: formattedDate,
+    pickup_location: pickupLocation,
+    billing_customer_name: firstName,
+    billing_last_name: lastName,
+    billing_address: rawAddress.slice(0, 190) || "Hyderabad",
+    billing_city: "Hyderabad",
+    billing_pincode: pincode,
+    billing_state: "Telangana",
+    billing_country: "India",
+    billing_email: email,
+    billing_phone: phoneDigits,
+    shipping_is_billing: true,
+    order_items: items,
+    payment_method: isCod ? "COD" : "Prepaid",
+    shipping_charges: Number(order.delivery_fee) || 0,
+    total_discount: Number(order.discount_amount) || 0,
+    sub_total: Math.max(1, Math.round(Number(order.total_amount) || 1)),
+    length: 18,
+    breadth: 12,
+    height: 6,
+    weight: 0.5,
+  };
+
+  const res = await fetch(`${SHIPROCKET_BASE}/orders/create/adhoc`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify(payload),
+    cache: "no-store",
+  });
+
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data?.order_id) {
+    const errMsg = data?.message || (data?.errors ? JSON.stringify(data.errors) : "Failed to create Shiprocket order");
+    throw new Error(errMsg);
+  }
+
+  return {
+    sr_order_id: data.order_id,
+    shipment_id: data.shipment_id,
+    awb_code: data.awb_code || "",
+    courier_name: data.courier_name || "",
+    status: data.status || "NEW",
+    tracking_url: data.shipment_id ? `https://shiprocket.co/tracking/${data.awb_code || data.shipment_id}` : "",
+    pushed_at: new Date().toISOString(),
+  };
+}
+
+/**
+ * Fetch live shipment tracking from Shiprocket.
+ */
+export async function trackShiprocketShipment(shipmentId: string | number) {
+  const token = await getShiprocketToken();
+  const res = await fetch(`${SHIPROCKET_BASE}/courier/track/shipment/${shipmentId}`, {
+    headers: { Authorization: `Bearer ${token}` },
+    cache: "no-store",
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data?.message || "Failed to fetch Shiprocket tracking");
+  }
+  return data;
+}
