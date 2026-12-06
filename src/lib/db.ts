@@ -358,6 +358,48 @@ export const CategoriesDB = {
   }
 };
 
+// Shipping dimensions helper (persisted in product description tag so no SQL migration is needed)
+function extractShippingMeta(description?: string | null) {
+  const raw = String(description || '');
+  const match = raw.match(/\[SHIPPING:(\{.*?\})\]/);
+  const cleanDescription = raw.replace(/\s*\[SHIPPING:\{.*?\}\]/g, '').trim();
+  let meta = { weight: 0.5, length: 18, breadth: 12, height: 6 };
+  if (match && match[1]) {
+    try {
+      const parsed = JSON.parse(match[1]);
+      meta = {
+        weight: Number(parsed.weight) > 0 ? Number(parsed.weight) : 0.5,
+        length: Number(parsed.length) > 0 ? Number(parsed.length) : 18,
+        breadth: Number(parsed.breadth) > 0 ? Number(parsed.breadth) : 12,
+        height: Number(parsed.height) > 0 ? Number(parsed.height) : 6,
+      };
+    } catch {}
+  }
+  return { cleanDescription, ...meta };
+}
+
+function embedShippingMeta(description: string | undefined, product: any): string {
+  const cleaned = String(description || '').replace(/\s*\[SHIPPING:\{.*?\}\]/g, '').trim();
+  const weight = Number(product.weight) > 0 ? Number(product.weight) : 0.5;
+  const length = Number(product.length) > 0 ? Number(product.length) : 18;
+  const breadth = Number(product.breadth) > 0 ? Number(product.breadth) : 12;
+  const height = Number(product.height) > 0 ? Number(product.height) : 6;
+  const tag = `[SHIPPING:${JSON.stringify({ weight, length, breadth, height })}]`;
+  return cleaned ? `${cleaned}\n${tag}` : tag;
+}
+
+function normalizeProductShipping(p: any) {
+  const { cleanDescription, weight, length, breadth, height } = extractShippingMeta(p.description);
+  return {
+    ...p,
+    description: cleanDescription,
+    weight: p.weight !== undefined && Number(p.weight) > 0 ? Number(p.weight) : weight,
+    length: p.length !== undefined && Number(p.length) > 0 ? Number(p.length) : length,
+    breadth: p.breadth !== undefined && Number(p.breadth) > 0 ? Number(p.breadth) : breadth,
+    height: p.height !== undefined && Number(p.height) > 0 ? Number(p.height) : height,
+  };
+}
+
 // ==============================================================================
 // 3. PRODUCTS REPOSITORY
 // ==============================================================================
@@ -382,21 +424,21 @@ export const ProductsDB = {
     const merged = [
       ...dbProducts.map(p => {
         const catName = p.category_name || p.category || (p.category_id ? p.category_id.replace(/-/g, ' ').replace(/\b\w/g, (l: string) => l.toUpperCase()) : 'General');
-        return {
+        return normalizeProductShipping({
           ...p,
           category_name: catName,
           category: p.category || catName,
           stock_quantity: p.stock_quantity !== undefined && p.stock_quantity !== null && !isNaN(Number(p.stock_quantity)) ? Number(p.stock_quantity) : 25
-        };
+        });
       }),
       ...defaultProducts.filter((dp) => !dbProductIds.has(String(dp.id))).map(dp => {
         const catName = (dp as any).category_name || dp.category || (dp.category_id ? dp.category_id.replace(/-/g, ' ').replace(/\b\w/g, (l: string) => l.toUpperCase()) : 'General');
-        return {
+        return normalizeProductShipping({
           ...dp,
           category_name: catName,
           category: dp.category || catName,
           stock_quantity: (dp as any).stock_quantity !== undefined && (dp as any).stock_quantity !== null && !isNaN(Number((dp as any).stock_quantity)) ? Number((dp as any).stock_quantity) : 25
-        };
+        });
       }),
     ];
 
@@ -435,10 +477,10 @@ export const ProductsDB = {
     try {
       const { data, error } = await supabase.from('products').select('*').eq('id', id).maybeSingle();
       if (!error && data) {
-        return {
+        return normalizeProductShipping({
           ...data,
           stock_quantity: data.stock_quantity !== undefined && data.stock_quantity !== null && !isNaN(Number(data.stock_quantity)) ? Number(data.stock_quantity) : 25
-        };
+        });
       }
     } catch (err) {
       console.error('ProductsDB.getById Supabase Error:', err);
@@ -492,7 +534,7 @@ export const ProductsDB = {
       sku: product.sku || `SKU-${id.toUpperCase()}`,
       image_url: product.image_url || (Array.isArray(product.images) && product.images.length > 0 ? product.images[0] : ''),
       images: Array.isArray(product.images) && product.images.length > 0 ? product.images.filter(Boolean) : (product.image_url ? [product.image_url] : []),
-      description: product.description || '',
+      description: embedShippingMeta(product.description, product),
       unit: product.unit || '',
       is_available: product.is_available !== undefined ? Boolean(product.is_available) : true,
       is_featured: Boolean(product.is_featured),
@@ -519,13 +561,15 @@ export const ProductsDB = {
 
       const { data, error } = await supabase.from('products').upsert([record], { onConflict: 'id' }).select().single();
       if (!error && data) {
-        result = data;
+        result = normalizeProductShipping(data);
       } else if (error) {
         console.error('ProductsDB.create Supabase error:', error);
       }
     } catch (err) {
       console.warn('ProductsDB.create Supabase fallback:', err);
     }
+
+    result = normalizeProductShipping(result);
 
     // Sync in memory cache
     const existingIdx = defaultProducts.findIndex((p) => String(p.id) === String(id));
@@ -595,7 +639,15 @@ export const ProductsDB = {
       sku: updates.sku !== undefined ? updates.sku : (prev?.sku || `SKU-${id.toUpperCase()}`),
       image_url: updates.image_url !== undefined ? updates.image_url : (prev?.image_url || (Array.isArray(updates.images) && updates.images.length > 0 ? updates.images[0] : '')),
       images: updates.images !== undefined ? (Array.isArray(updates.images) ? updates.images.filter(Boolean) : [updates.image_url].filter(Boolean)) : (prev?.images || []),
-      description: updates.description !== undefined ? updates.description : (prev?.description || ''),
+      description: embedShippingMeta(
+        updates.description !== undefined ? updates.description : (prev?.description || ''),
+        {
+          weight: updates.weight !== undefined ? updates.weight : prev?.weight,
+          length: updates.length !== undefined ? updates.length : prev?.length,
+          breadth: updates.breadth !== undefined ? updates.breadth : prev?.breadth,
+          height: updates.height !== undefined ? updates.height : prev?.height,
+        }
+      ),
       unit: updates.unit !== undefined ? updates.unit : (prev?.unit || ''),
       is_available: updates.is_available !== undefined ? Boolean(updates.is_available) : (prev?.is_available !== undefined ? prev.is_available : true),
       is_featured: updates.is_featured !== undefined ? Boolean(updates.is_featured) : Boolean(prev?.is_featured),
@@ -627,13 +679,15 @@ export const ProductsDB = {
         .single();
 
       if (!error && data) {
-        result = data;
+        result = normalizeProductShipping(data);
       } else if (error) {
         console.error('ProductsDB.update Supabase error:', error);
       }
     } catch (err) {
       console.warn('ProductsDB.update Supabase fallback:', err);
     }
+
+    result = normalizeProductShipping(result);
 
     // Always update in-memory catalog cache so changes are immediately visible
     const cleanId = String(id).toLowerCase().trim();

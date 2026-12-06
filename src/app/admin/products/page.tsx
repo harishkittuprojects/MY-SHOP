@@ -31,6 +31,10 @@ interface Product {
   is_available: boolean;
   is_featured: boolean;
   is_popular: boolean;
+  weight?: number;
+  length?: number;
+  breadth?: number;
+  height?: number;
   variants?: any[];
   colors?: any[];
 }
@@ -70,6 +74,10 @@ export default function AdminProductsPage() {
     is_available: true,
     is_featured: false,
     is_popular: false,
+    weight: 0.5,
+    length: 18,
+    breadth: 12,
+    height: 6,
     variants: [],
   });
 
@@ -725,6 +733,10 @@ export default function AdminProductsPage() {
       is_available: true,
       is_featured: false,
       is_popular: false,
+      weight: 0.5,
+      length: 18,
+      breadth: 12,
+      height: 6,
       variants: [],
     });
     setSelectedVariantPresetCategory("auto");
@@ -742,6 +754,10 @@ export default function AdminProductsPage() {
       : (product.image_url ? [product.image_url] : []);
     setFormData({
       ...product,
+      weight: product.weight ?? 0.5,
+      length: product.length ?? 18,
+      breadth: product.breadth ?? 12,
+      height: product.height ?? 6,
       images: productImages,
       image_url: product.image_url || (productImages.length > 0 ? productImages[0] : ""),
     });
@@ -1460,6 +1476,102 @@ export default function AdminProductsPage() {
                     }
                     className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 text-sm focus:outline-none focus:bg-white focus:border-emerald-600"
                   />
+                </div>
+              </div>
+
+              {/* Shipping Weight & Dimensions (Shiprocket Rate Calculation) */}
+              <div className="p-4 rounded-2xl bg-indigo-50/50 border border-indigo-200/80 space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
+                  <div>
+                    <h3 className="text-xs font-extrabold uppercase tracking-wider text-indigo-950 flex items-center gap-1.5">
+                      <span>📦</span>
+                      <span>Shipping Weight &amp; Dimensions (Shiprocket)</span>
+                    </h3>
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      Shiprocket calculates courier charges using Dead Weight &amp; Volumetric Weight (L × B × H ÷ 5000).
+                    </p>
+                  </div>
+                  <div className="text-[11px] font-bold text-indigo-800 bg-white px-2.5 py-1 rounded-lg border border-indigo-200 shrink-0">
+                    Volumetric:{" "}
+                    {(
+                      ((Number(formData.length) || 0) *
+                        (Number(formData.breadth) || 0) *
+                        (Number(formData.height) || 0)) /
+                      5000
+                    ).toFixed(2)}{" "}
+                    kg
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-700 mb-1.5">
+                      Weight (kg) *
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0.05"
+                      required
+                      value={formData.weight ?? 0.5}
+                      onChange={(e) =>
+                        setFormData({ ...formData, weight: parseFloat(e.target.value) || 0 })
+                      }
+                      placeholder="0.5"
+                      className="w-full px-3 py-2 bg-white border border-indigo-200 rounded-xl text-slate-900 text-sm font-semibold focus:outline-none focus:border-indigo-600"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-700 mb-1.5">
+                      Length (cm) *
+                    </label>
+                    <input
+                      type="number"
+                      step="0.1"
+                      min="1"
+                      required
+                      value={formData.length ?? 18}
+                      onChange={(e) =>
+                        setFormData({ ...formData, length: parseFloat(e.target.value) || 0 })
+                      }
+                      placeholder="18"
+                      className="w-full px-3 py-2 bg-white border border-indigo-200 rounded-xl text-slate-900 text-sm font-semibold focus:outline-none focus:border-indigo-600"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-700 mb-1.5">
+                      Breadth (cm) *
+                    </label>
+                    <input
+                      type="number"
+                      step="0.1"
+                      min="1"
+                      required
+                      value={formData.breadth ?? 12}
+                      onChange={(e) =>
+                        setFormData({ ...formData, breadth: parseFloat(e.target.value) || 0 })
+                      }
+                      placeholder="12"
+                      className="w-full px-3 py-2 bg-white border border-indigo-200 rounded-xl text-slate-900 text-sm font-semibold focus:outline-none focus:border-indigo-600"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-700 mb-1.5">
+                      Height (cm) *
+                    </label>
+                    <input
+                      type="number"
+                      step="0.1"
+                      min="1"
+                      required
+                      value={formData.height ?? 6}
+                      onChange={(e) =>
+                        setFormData({ ...formData, height: parseFloat(e.target.value) || 0 })
+                      }
+                      placeholder="6"
+                      className="w-full px-3 py-2 bg-white border border-indigo-200 rounded-xl text-slate-900 text-sm font-semibold focus:outline-none focus:border-indigo-600"
+                    />
+                  </div>
                 </div>
               </div>
 

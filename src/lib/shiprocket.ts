@@ -1,3 +1,5 @@
+import { ProductsDB } from "./db";
+
 const SHIPROCKET_BASE = "https://apiv2.shiprocket.in/v1/external";
 
 const globalSr = globalThis as any;
@@ -146,6 +148,37 @@ export async function createShiprocketOrder(order: any): Promise<ShiprocketMeta>
         },
       ];
 
+  // Compute real total weight & package dimensions from ordered products
+  let totalWeight = 0;
+  let maxLength = 0;
+  let maxBreadth = 0;
+  let totalHeight = 0;
+
+  for (const item of items) {
+    const qty = Number(item.units) || 1;
+    let pWeight = 0.5;
+    let pLength = 18;
+    let pBreadth = 12;
+    let pHeight = 6;
+
+    try {
+      const prod = await ProductsDB.getById(String(item.sku || ""));
+      if (prod) {
+        if (Number(prod.weight) > 0) pWeight = Number(prod.weight);
+        if (Number(prod.length) > 0) pLength = Number(prod.length);
+        if (Number(prod.breadth) > 0) pBreadth = Number(prod.breadth);
+        if (Number(prod.height) > 0) pHeight = Number(prod.height);
+      }
+    } catch {
+      // use defaults
+    }
+
+    totalWeight += pWeight * qty;
+    maxLength = Math.max(maxLength, pLength);
+    maxBreadth = Math.max(maxBreadth, pBreadth);
+    totalHeight += pHeight * qty;
+  }
+
   const createdDate = order.created_at ? new Date(order.created_at) : new Date();
   const formattedDate = `${createdDate.getFullYear()}-${String(createdDate.getMonth() + 1).padStart(2, "0")}-${String(createdDate.getDate()).padStart(2, "0")} ${String(createdDate.getHours()).padStart(2, "0")}:${String(createdDate.getMinutes()).padStart(2, "0")}`;
 
@@ -168,10 +201,10 @@ export async function createShiprocketOrder(order: any): Promise<ShiprocketMeta>
     shipping_charges: Number(order.delivery_fee) || 0,
     total_discount: Number(order.discount_amount) || 0,
     sub_total: Math.max(1, Math.round(Number(order.total_amount) || 1)),
-    length: 18,
-    breadth: 12,
-    height: 6,
-    weight: 0.5,
+    length: Math.max(1, Number(maxLength.toFixed(2)) || 18),
+    breadth: Math.max(1, Number(maxBreadth.toFixed(2)) || 12),
+    height: Math.max(1, Number(totalHeight.toFixed(2)) || 6),
+    weight: Math.max(0.1, Number(totalWeight.toFixed(2)) || 0.5),
   };
 
   const res = await fetch(`${SHIPROCKET_BASE}/orders/create/adhoc`, {
