@@ -56,19 +56,25 @@ export default function CheckoutModal({ isOpen, onClose }: CheckoutModalProps) {
       script.async = true;
       document.body.appendChild(script);
       
-      // Prefill if possible (optional: could fetch from session/profile)
+      // Prefill from authenticated customer session
       fetch("/api/auth/session", { cache: "no-store" }).then(res => res.json()).then(session => {
-        if (session && session.email) {
-          setCustomerEmail(session.email);
-        }
-      });
+        const u = session?.user || session;
+        if (u?.email) setCustomerEmail(prev => prev || u.email);
+        if (u?.name) setCustomerName(prev => prev || u.name);
+        if (u?.phone) setCustomerPhone(prev => prev || String(u.phone).replace(/^\+91/, ""));
+      }).catch(() => {});
 
       // Fetch delivery charge from settings
       fetch("/api/settings").then(res => res.json()).then(data => {
         if (data.delivery_charge) {
           setDeliveryCharge(parseFloat(data.delivery_charge));
         }
-      });
+      }).catch(() => {});
+
+      // Automatically detect customer location when checkout opens
+      if (typeof window !== "undefined" && navigator.geolocation && !locationLink) {
+        detectCurrentLocation(true);
+      }
 
       return () => {
         const existingScript = document.querySelector('script[src="https://checkout.razorpay.com/v1/checkout.js"]');
@@ -92,17 +98,35 @@ export default function CheckoutModal({ isOpen, onClose }: CheckoutModalProps) {
 
   if (!isOpen) return null;
 
-  const handleLocateMe = () => {
+  const detectCurrentLocation = (isAuto = false) => {
     if (typeof window === "undefined" || !navigator.geolocation) {
-      setError("Geolocation is not supported by your browser");
+      if (!isAuto) setError("Geolocation is not supported by your browser");
       return;
     }
     setIsLocating(true);
     navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        const link = `https://www.google.com/maps?q=${pos.coords.latitude},${pos.coords.longitude}`;
+      async (pos) => {
+        const { latitude, longitude } = pos.coords;
+        const link = `https://www.google.com/maps?q=${latitude},${longitude}`;
         setLocationLink(link);
-        setIsLocating(false);
+
+        // Reverse-geocode coordinates into a readable delivery address
+        try {
+          const res = await fetch(
+            `https://nominatim.openstreetmap.org/reverse?format=json&lat=${latitude}&lon=${longitude}&zoom=18&addressdetails=1`,
+            { headers: { Accept: "application/json" } }
+          );
+          if (res.ok) {
+            const geo = await res.json();
+            if (geo?.display_name) {
+              setAddress((prev) => (prev.trim() ? prev : geo.display_name));
+            }
+          }
+        } catch {
+          // Keep Google Maps link even if reverse geocoding fails
+        } finally {
+          setIsLocating(false);
+        }
       },
       (err) => {
         console.warn("Geolocation warning:", err);
@@ -111,6 +135,8 @@ export default function CheckoutModal({ isOpen, onClose }: CheckoutModalProps) {
       { timeout: 8000, enableHighAccuracy: false }
     );
   };
+
+  const handleLocateMe = () => detectCurrentLocation(false);
 
   const handleSendWhatsAppNotification = (orderId: string) => {
     const customerData = {
@@ -513,7 +539,7 @@ export default function CheckoutModal({ isOpen, onClose }: CheckoutModalProps) {
                 className="w-full bg-green-50 text-green-700 font-bold py-3 rounded-xl border border-green-100 flex items-center justify-center gap-2 hover:bg-green-100 transition-all active:scale-95 mb-1 text-xs"
               >
                 <FontAwesomeIcon icon={faMapMarkerAlt} className={isLocating ? "animate-bounce" : ""} />
-                {isLocating ? "Locating..." : "Click here share your location"}
+                {isLocating ? "Auto-detecting your location..." : (locationLink ? "Location Detected • Click to Refresh" : "Auto-Detect / Share My Location")}
               </button>
               {locationLink && (
                 <div className="bg-accent/20 p-3 rounded-xl border border-dashed border-gray-200 truncate text-[10px] font-bold text-gray-500">
