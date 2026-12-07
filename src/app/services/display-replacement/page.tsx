@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
@@ -20,6 +20,7 @@ import {
   faTools,
   faTruckFast,
   faStar,
+  faBox,
 } from "@fortawesome/free-solid-svg-icons";
 import { motion, AnimatePresence } from "framer-motion";
 
@@ -112,6 +113,50 @@ export default function DisplayReplacementPage() {
   const [notes, setNotes] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [confirmedBooking, setConfirmedBooking] = useState<any>(null);
+  const [storeAddress, setStoreAddress] = useState<{
+    title: string;
+    address: string;
+    phone: string;
+  }>({
+    title: "MY SHOP Express Repair Center",
+    address: "123 Tech Park, Electronics City, Hyderabad, Telangana - 500001",
+    phone: "+91 9876543210",
+  });
+
+  // Load Store Service / Pickup Address from Admin Panel
+  useEffect(() => {
+    const loadStoreAddress = async () => {
+      try {
+        const res = await fetch("/api/admin/pickup-locations", { cache: "no-store" });
+        const data = await res.json();
+        if (data?.success && Array.isArray(data.locations) && data.locations.length > 0) {
+          const primary = data.locations.find((l: any) => l.is_primary) || data.locations[0];
+          if (primary?.address) {
+            setStoreAddress({
+              title: primary.name || primary.pickup_location || "MY SHOP Repair Center",
+              address: `${primary.address}, ${primary.city}, ${primary.state} - ${primary.pin_code}`,
+              phone: primary.phone || "+91 9876543210",
+            });
+            return;
+          }
+        }
+      } catch {}
+
+      try {
+        const sRes = await fetch("/api/admin/settings", { cache: "no-store" });
+        const sData = await sRes.json();
+        if (sData?.store_address) {
+          setStoreAddress({
+            title: sData.store_name || "MY SHOP Repair Center",
+            address: sData.store_address,
+            phone: sData.contact_phone || "+91 9876543210",
+          });
+        }
+      } catch {}
+    };
+
+    loadStoreAddress();
+  }, []);
 
   const currentBrandModels = brandData[selectedBrand]?.models || [];
   const currentModelData =
@@ -190,7 +235,7 @@ export default function DisplayReplacementPage() {
               Mobile Display Replacement &amp; Screen Installation
             </h1>
             <p className="text-slate-300 text-sm sm:text-base leading-relaxed mb-6">
-              Get certified OEM screen replacements with up to 6 months warranty, genuine TrueTone preservation, zero touch delay, and doorstep / express in-store installation.
+              No need to visit the store! Simply pack &amp; send your smartphone by courier to our certified repair center. We replace your display in 30 minutes with 6 months warranty and ship it safely back to your home.
             </p>
 
             <div className="flex flex-wrap items-center gap-4 text-xs font-bold text-slate-200">
@@ -200,11 +245,11 @@ export default function DisplayReplacementPage() {
               </span>
               <span className="flex items-center gap-1.5 bg-white/10 px-3 py-1.5 rounded-xl">
                 <FontAwesomeIcon icon={faClock} className="text-amber-400" />
-                30-Min Fast Fitting
+                30-Min Fast Repair
               </span>
               <span className="flex items-center gap-1.5 bg-white/10 px-3 py-1.5 rounded-xl">
                 <FontAwesomeIcon icon={faTruckFast} className="text-sky-400" />
-                Doorstep Pickup &amp; Drop
+                Send Mobile to Store • Free Return
               </span>
             </div>
           </div>
@@ -472,13 +517,25 @@ export default function DisplayReplacementPage() {
                   </div>
                 </div>
 
+                {/* Send Mobile to Store Address Card */}
+                <div className="p-3.5 rounded-2xl bg-emerald-50/70 border border-emerald-200 text-xs space-y-1">
+                  <div className="font-black text-emerald-900 uppercase tracking-wider text-[10px] flex items-center gap-1.5">
+                    <FontAwesomeIcon icon={faBox} className="text-emerald-600" />
+                    <span>Send Your Mobile To Our Store (No Visit Needed)</span>
+                  </div>
+                  <p className="font-bold text-slate-900">{storeAddress.title}</p>
+                  <p className="text-slate-600 leading-relaxed">{storeAddress.address}</p>
+                  <p className="text-emerald-800 font-semibold">Contact: {storeAddress.phone}</p>
+                </div>
+
                 <div>
                   <label className="text-xs font-bold text-slate-700 uppercase tracking-wider block mb-1">
-                    Doorstep Address / Notes (Optional)
+                    Your Return Delivery Address &amp; Courier Notes *
                   </label>
                   <textarea
                     rows={2}
-                    placeholder="Enter full address for doorstep service, or landmark"
+                    required
+                    placeholder="Enter your return address so we can ship your repaired phone back (plus optional courier tracking no.)"
                     value={address}
                     onChange={(e) => setAddress(e.target.value)}
                     className="w-full p-3 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium text-slate-900 focus:outline-none focus:border-emerald-600 focus:bg-white resize-none"
@@ -514,10 +571,19 @@ export default function DisplayReplacementPage() {
               </div>
 
               <div>
-                <h3 className="text-xl font-black text-slate-900">Service Booked Successfully!</h3>
+                <h3 className="text-xl font-black text-slate-900">Mail-In Repair Booked!</h3>
                 <p className="text-xs text-slate-500 mt-1">
-                  Our certified screen technician will contact you shortly to confirm appointment.
+                  No need to visit the store. Pack &amp; courier your device to the store address below — we will repair it and ship it safely back to you!
                 </p>
+              </div>
+
+              <div className="p-3 rounded-2xl bg-emerald-50 border border-emerald-200 text-left text-xs space-y-1">
+                <div className="font-black text-emerald-900 uppercase tracking-wider text-[10px]">
+                  📦 Ship Your Mobile To:
+                </div>
+                <p className="font-bold text-slate-900">{storeAddress.title}</p>
+                <p className="text-slate-700">{storeAddress.address}</p>
+                <p className="text-emerald-800 font-semibold">Phone: {storeAddress.phone}</p>
               </div>
 
               <div className="bg-slate-50 rounded-2xl p-4 text-left text-xs space-y-2 border border-slate-200">
