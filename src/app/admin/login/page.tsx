@@ -4,7 +4,7 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
-import { faLock, faEnvelope, faShieldAlt, faArrowRight, faStore, faKey, faEye, faEyeSlash } from "@fortawesome/free-solid-svg-icons";
+import { faLock, faEnvelope, faShieldAlt, faArrowRight, faStore, faKey, faEye, faEyeSlash, faTimes, faCheckCircle } from "@fortawesome/free-solid-svg-icons";
 
 export default function AdminLoginPage() {
   const router = useRouter();
@@ -13,6 +13,76 @@ export default function AdminLoginPage() {
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  // Forgot / Reset Password Modal State
+  const [isResetOpen, setIsResetOpen] = useState(false);
+  const [resetStep, setResetStep] = useState<"email" | "verify">("email");
+  const [resetEmail, setResetEmail] = useState("admin@example.com");
+  const [resetOtp, setResetOtp] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [resetLoading, setResetLoading] = useState(false);
+  const [resetError, setResetError] = useState<string | null>(null);
+  const [resetSuccess, setResetSuccess] = useState<string | null>(null);
+
+  const handleSendResetOtp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setResetLoading(true);
+    setResetError(null);
+    setResetSuccess(null);
+    try {
+      const res = await fetch("/api/admin/forgot-password", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: resetEmail }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) throw new Error(data.error || "Failed to send reset OTP");
+      setResetSuccess(data.message || "Reset OTP sent! Please check your email.");
+      setResetStep("verify");
+    } catch (err: any) {
+      setResetError(err.message || "Failed to send reset email");
+    } finally {
+      setResetLoading(false);
+    }
+  };
+
+  const handleConfirmResetPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (newPassword.length < 4) {
+      setResetError("Password must be at least 4 characters.");
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      setResetError("Passwords do not match.");
+      return;
+    }
+    setResetLoading(true);
+    setResetError(null);
+    try {
+      const res = await fetch("/api/admin/forgot-password", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: resetEmail, otp: resetOtp, newPassword }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) throw new Error(data.error || "Failed to reset password");
+      setEmail(resetEmail);
+      setPassword(newPassword);
+      setResetSuccess(data.message || "Password reset successfully!");
+      setTimeout(() => {
+        setIsResetOpen(false);
+        setResetStep("email");
+        setResetOtp("");
+        setNewPassword("");
+        setConfirmPassword("");
+      }, 1500);
+    } catch (err: any) {
+      setResetError(err.message || "Failed to reset password");
+    } finally {
+      setResetLoading(false);
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -95,14 +165,29 @@ export default function AdminLoginPage() {
                 <label className="block text-xs font-bold uppercase tracking-wider text-slate-700">
                   Password
                 </label>
-                <button
-                  type="button"
-                  onClick={() => setShowPassword(!showPassword)}
-                  className="text-xs font-semibold text-emerald-700 hover:text-emerald-800 flex items-center gap-1.5 transition-colors cursor-pointer select-none"
-                >
-                  <FontAwesomeIcon icon={showPassword ? faEyeSlash : faEye} className="text-xs" />
-                  <span>{showPassword ? "Hide" : "Show"}</span>
-                </button>
+                <div className="flex items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setResetEmail(email || "admin@example.com");
+                      setResetStep("email");
+                      setResetError(null);
+                      setResetSuccess(null);
+                      setIsResetOpen(true);
+                    }}
+                    className="text-xs font-bold text-emerald-700 hover:text-emerald-800 hover:underline cursor-pointer"
+                  >
+                    Forgot Password?
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword(!showPassword)}
+                    className="text-xs font-semibold text-slate-500 hover:text-slate-700 flex items-center gap-1 transition-colors cursor-pointer select-none"
+                  >
+                    <FontAwesomeIcon icon={showPassword ? faEyeSlash : faEye} className="text-xs" />
+                    <span>{showPassword ? "Hide" : "Show"}</span>
+                  </button>
+                </div>
               </div>
               <div className="relative">
                 <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
@@ -211,6 +296,133 @@ export default function AdminLoginPage() {
           </Link>
         </div>
       </div>
+
+      {/* Forgot / Reset Admin Password Modal */}
+      {isResetOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white border border-slate-200 rounded-3xl w-full max-w-md shadow-2xl overflow-hidden">
+            <div className="p-5 border-b border-slate-100 flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-emerald-600 text-white flex items-center justify-center text-sm">
+                  <FontAwesomeIcon icon={faKey} />
+                </div>
+                <div>
+                  <h2 className="text-base font-black text-slate-900">Reset Admin Password</h2>
+                  <p className="text-[11px] text-slate-500">OTP will be sent via SMTP email</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsResetOpen(false)}
+                className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-500 flex items-center justify-center cursor-pointer"
+              >
+                <FontAwesomeIcon icon={faTimes} />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4">
+              {resetError && (
+                <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold">
+                  {resetError}
+                </div>
+              )}
+              {resetSuccess && (
+                <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold flex items-center gap-2">
+                  <FontAwesomeIcon icon={faCheckCircle} className="text-emerald-600" />
+                  <span>{resetSuccess}</span>
+                </div>
+              )}
+
+              {resetStep === "email" ? (
+                <form onSubmit={handleSendResetOtp} className="space-y-4">
+                  <div>
+                    <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5">
+                      Admin Email Address *
+                    </label>
+                    <input
+                      type="email"
+                      required
+                      value={resetEmail}
+                      onChange={(e) => setResetEmail(e.target.value)}
+                      placeholder="admin@example.com"
+                      className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:outline-none focus:bg-white focus:border-emerald-600"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={resetLoading}
+                    className="w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs uppercase tracking-wider cursor-pointer disabled:opacity-50"
+                  >
+                    {resetLoading ? "Sending Reset OTP..." : "Send Reset OTP via Email"}
+                  </button>
+                </form>
+              ) : (
+                <form onSubmit={handleConfirmResetPassword} className="space-y-3.5">
+                  <div>
+                    <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1">
+                      6-Digit Email OTP *
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={6}
+                      required
+                      value={resetOtp}
+                      onChange={(e) => setResetOtp(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                      placeholder="123456"
+                      className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-center font-mono font-bold text-base tracking-[0.3em] focus:outline-none focus:bg-white focus:border-emerald-600"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1">
+                      New Password *
+                    </label>
+                    <input
+                      type="password"
+                      required
+                      value={newPassword}
+                      onChange={(e) => setNewPassword(e.target.value)}
+                      placeholder="Enter new password"
+                      className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:outline-none focus:bg-white focus:border-emerald-600"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1">
+                      Confirm New Password *
+                    </label>
+                    <input
+                      type="password"
+                      required
+                      value={confirmPassword}
+                      onChange={(e) => setConfirmPassword(e.target.value)}
+                      placeholder="Re-enter new password"
+                      className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:outline-none focus:bg-white focus:border-emerald-600"
+                    />
+                  </div>
+                  <div className="flex items-center justify-between pt-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setResetStep("email");
+                        setResetError(null);
+                      }}
+                      className="text-xs font-bold text-slate-500 hover:text-slate-800 cursor-pointer"
+                    >
+                      ← Back
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={resetLoading}
+                      className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs uppercase tracking-wider cursor-pointer disabled:opacity-50"
+                    >
+                      {resetLoading ? "Updating..." : "Reset Password"}
+                    </button>
+                  </div>
+                </form>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

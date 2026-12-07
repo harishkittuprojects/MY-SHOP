@@ -1778,7 +1778,34 @@ export const AdminUsersDB = {
 
   async verifyCredentials(email: string, password: string) {
     const cleanEmail = (email || '').toLowerCase().trim();
-    // Default fallback superadmin credentials
+
+    // 1. Check Supabase admin_users table first so reset passwords take effect immediately
+    try {
+      const { data: user, error } = await supabase
+        .from('admin_users')
+        .select('*')
+        .eq('email', cleanEmail)
+        .eq('is_active', true)
+        .maybeSingle();
+
+      if (!error && user) {
+        if (user.password_hash !== password) {
+          return null;
+        }
+        await supabase.from('admin_users').update({ last_login: new Date().toISOString() }).eq('id', user.id);
+        return {
+          id: user.id,
+          name: user.name,
+          email: user.email,
+          role: user.role,
+          permissions: user.permissions || []
+        };
+      }
+    } catch {
+      // Fallback below if DB unavailable
+    }
+
+    // 2. Fallback default superadmin credentials if no DB record exists yet
     if (['admin@example.com', 'admin@myshop.com', 'admin', 'superadmin@example.com'].includes(cleanEmail) && password === 'admin123') {
       return {
         id: 'super-admin-id',
@@ -1789,30 +1816,61 @@ export const AdminUsersDB = {
       };
     }
 
+    return null;
+  },
+
+  async findByEmail(email: string) {
+    const cleanEmail = (email || '').toLowerCase().trim();
     try {
-      const { data: user, error } = await supabase
+      const { data } = await supabase
         .from('admin_users')
-        .select('*')
-        .eq('email', email.toLowerCase().trim())
-        .eq('password_hash', password)
-        .eq('is_active', true)
-        .single();
-
-      if (error || !user) return null;
-
-      // Update last login
-      await supabase.from('admin_users').update({ last_login: new Date().toISOString() }).eq('id', user.id);
-
-      return {
-        id: user.id,
-        name: user.name,
-        email: user.email,
-        role: user.role,
-        permissions: user.permissions || []
-      };
-    } catch {
-      return null;
+        .select('id, name, email, role, is_active')
+        .eq('email', cleanEmail)
+        .maybeSingle();
+      if (data) return data;
+    } catch {}
+    if (['admin@example.com', 'myshop7526@gmail.com'].includes(cleanEmail)) {
+      return { id: 'super-admin-id', name: 'Super Admin', email: cleanEmail, role: 'superadmin', is_active: true };
     }
+    return null;
+  },
+
+  async resetPasswordByEmail(email: string, newPassword: string) {
+    const cleanEmail = (email || '').toLowerCase().trim();
+    const { data: existing } = await supabase
+      .from('admin_users')
+      .select('id')
+      .eq('email', cleanEmail)
+      .maybeSingle();
+
+    if (existing?.id) {
+      const { error } = await supabase
+        .from('admin_users')
+        .update({ password_hash: newPassword, updated_at: new Date().toISOString() })
+        .eq('id', existing.id);
+      if (error) throw error;
+    } else {
+      const { error } = await supabase
+        .from('admin_users')
+        .insert([{
+          name: 'Super Admin',
+          email: cleanEmail,
+          password_hash: newPassword,
+          role: 'superadmin',
+          permissions: ['products', 'categories', 'orders', 'customers', 'inventory', 'reports', 'coupons', 'settings', 'banners', 'gallery', 'logs', 'users'],
+          is_active: true,
+        }]);
+      if (error) throw error;
+    }
+
+    await logActivity({
+      admin_name: cleanEmail,
+      action: 'reset_admin_password',
+      entity_type: 'admin_user',
+      details: { email: cleanEmail }
+    });
+
+    return true;
   },
 
   async create(user: any, adminName: string = 'Super Admin') {
