@@ -174,12 +174,6 @@ export default function CartPage() {
                   </div>
                 )}
                 <div className="flex justify-between text-gray-500">
-                  <span>Delivery Charge</span>
-                  <span className={deliveryCharge === 0 ? "text-green-600 font-bold" : "font-bold text-gray-800"}>
-                    {deliveryCharge === 0 ? "FREE" : `₹${deliveryCharge}`}
-                  </span>
-                </div>
-                <div className="flex justify-between text-gray-500">
                   <span>GST (Tax)</span>
                   <span className="font-bold text-gray-800">₹0</span>
                 </div>
@@ -187,7 +181,7 @@ export default function CartPage() {
 
               <div className="flex justify-between items-center pt-6 border-t mb-8 md:mb-10">
                 <span className="text-lg md:text-xl font-black">Total Payable</span>
-                <span className="text-2xl md:text-3xl font-black text-secondary">₹{Math.floor(cartTotal + deliveryCharge)}</span>
+                <span className="text-2xl md:text-3xl font-black text-secondary">₹{Math.floor(cartTotal)}</span>
               </div>
 
               <div className="flex items-center gap-2 mb-6 justify-center bg-gray-50 py-3 rounded-xl border border-dashed border-gray-200">
