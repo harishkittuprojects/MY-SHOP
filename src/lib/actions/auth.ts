@@ -9,16 +9,16 @@ import { CustomersDB } from "@/lib/db";
 const JWT_SECRET = process.env.JWT_SECRET || "fallback-secret-for-dev-only-change-this";
 const OTP_EXPIRY_MINUTES = 10;
 
-// SMTP configuration
-const transporter = nodemailer.createTransport({
-  host: process.env.SMTP_HOST,
-  port: parseInt(process.env.SMTP_PORT || "587"),
-  secure: process.env.SMTP_PORT === "465",
-  auth: {
-    user: process.env.SMTP_USER,
-    pass: process.env.SMTP_PASSWORD,
-  },
-});
+function createSmtpTransporter() {
+  const user = process.env.SMTP_USER || "";
+  const pass = (process.env.SMTP_PASSWORD || "").replace(/\s+/g, "");
+  return nodemailer.createTransport({
+    host: process.env.SMTP_HOST || "smtp.gmail.com",
+    port: parseInt(process.env.SMTP_PORT || "587"),
+    secure: process.env.SMTP_PORT === "465",
+    auth: { user, pass },
+  });
+}
 
 export async function directGuestLoginAction(name: string = "Rahul Sharma", email: string = "rahul.sharma@example.com", phone: string = "+919876543210") {
   try {
@@ -153,7 +153,7 @@ export async function sendOtpAction(email: string, phone?: string) {
 
     // Send Email OTP if real SMTP credentials are configured
     const smtpUser = process.env.SMTP_USER || "";
-    const smtpPass = process.env.SMTP_PASSWORD || "";
+    const smtpPass = (process.env.SMTP_PASSWORD || "").replace(/\s+/g, "");
     const hasRealSmtp =
       Boolean(smtpUser && smtpPass) &&
       smtpUser !== "your_email@gmail.com" &&
@@ -161,26 +161,24 @@ export async function sendOtpAction(email: string, phone?: string) {
 
     let emailSent = false;
     if (hasRealSmtp) {
-      try {
-        await transporter.sendMail({
-          from: process.env.SMTP_FROM || `"My Shop Auth" <${smtpUser}>`,
-          to: cleanEmail,
-          subject: "Your Verification Code - My Shop Mobiles",
-          text: `Your verification code is: ${otp}. It will expire in ${OTP_EXPIRY_MINUTES} minutes.`,
-          html: `
-            <div style="font-family: sans-serif; padding: 20px; color: #333;">
-              <h2>Welcome to My Shop Mobiles</h2>
-              <p>Your verification code is:</p>
-              <div style="font-size: 32px; font-weight: bold; letter-spacing: 5px; color: #000; margin: 20px 0;">${otp}</div>
-              <p>This code will expire in ${OTP_EXPIRY_MINUTES} minutes.</p>
-              <p>If you didn't request this code, please ignore this email.</p>
+      const transporter = createSmtpTransporter();
+      await transporter.sendMail({
+        from: process.env.SMTP_FROM || `"MY SHOP" <${smtpUser}>`,
+        to: cleanEmail,
+        subject: "Your Sign-In OTP Code - MY SHOP",
+        text: `Your MY SHOP verification OTP is: ${otp}. It expires in ${OTP_EXPIRY_MINUTES} minutes.`,
+        html: `
+          <div style="font-family: Arial, sans-serif; max-width: 520px; margin: 0 auto; padding: 24px; border: 1px solid #e2e8f0; border-radius: 16px;">
+            <h2 style="color: #0f172a; margin-bottom: 8px;">Welcome to MY SHOP</h2>
+            <p style="color: #475569; font-size: 14px;">Use this verification code to sign in to your account:</p>
+            <div style="background: #ecfdf5; border: 1px solid #a7f3d0; border-radius: 12px; padding: 16px; text-align: center; margin: 20px 0;">
+              <span style="font-size: 32px; font-weight: 900; letter-spacing: 6px; color: #065f46;">${otp}</span>
             </div>
-          `,
-        });
-        emailSent = true;
-      } catch (mailErr) {
-        console.warn("SMTP send failed, falling back to preview OTP:", mailErr);
-      }
+            <p style="color: #64748b; font-size: 12px;">This code will expire in ${OTP_EXPIRY_MINUTES} minutes. If you didn't request this, you can safely ignore this email.</p>
+          </div>
+        `,
+      });
+      emailSent = true;
     }
 
     return {
