@@ -228,39 +228,6 @@ export default function AdminLoginPage() {
                   </>
                 )}
               </button>
-
-              {/* 1-Click Quick Auto Fill & Login */}
-              <button
-                type="button"
-                disabled={loading}
-                onClick={async () => {
-                  setEmail("admin@example.com");
-                  setPassword("admin123");
-                  setLoading(true);
-                  setError(null);
-                  try {
-                    const res = await fetch("/api/admin/auth", {
-                      method: "POST",
-                      headers: { "Content-Type": "application/json" },
-                      body: JSON.stringify({ email: "admin@example.com", password: "admin123" }),
-                    });
-                    const data = await res.json();
-                    if (!res.ok || !data.success) throw new Error(data.error || "Login failed");
-                    sessionStorage.setItem("isAdminAuthenticated", "true");
-                    sessionStorage.setItem("adminUser", JSON.stringify(data.admin));
-                    localStorage.setItem("isAdminAuthenticated", "true");
-                    localStorage.setItem("adminUser", JSON.stringify(data.admin));
-                    router.push("/admin");
-                  } catch (err: any) {
-                    setError(err.message || "Failed to authenticate");
-                  } finally {
-                    setLoading(false);
-                  }
-                }}
-                className="w-full py-2.5 px-4 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300 font-bold text-xs transition-all flex items-center justify-center gap-2 cursor-pointer"
-              >
-                <span>⚡ 1-Click Auto Fill & Instant Login</span>
-              </button>
             </div>
           </form>
 
